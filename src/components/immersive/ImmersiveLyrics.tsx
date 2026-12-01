@@ -132,57 +132,59 @@ export function ImmersiveLyrics({ track, showTranslation, largeLyrics, compact =
         </div>
       </header>
       {groups.length ? (
-        <div ref={scrollRef} className="immersive-lyrics-scroll" tabIndex={0} aria-label="滚动歌词" onWheel={pauseFollowing} onPointerDown={pauseFollowing} onKeyDown={(event) => { if (["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End", "Tab"].includes(event.key)) pauseFollowing(); }}>
-          <div style={{ paddingBlock: centerPadding }}>
-            {groups.map((group, index) => {
-              const main = group.lines[0];
-              const isCurrent = activeSet.has(index);
-              const isPrimary = index === activeIndex;
-              const isCredit = (main?.role ?? "main") === "credit";
-              return (
-                <button
-                  key={`${track.id}-${group.startMs}-${index}`}
-                  ref={(element) => { lineRefs.current[index] = element; }}
-                  className={`immersive-lyric-line${isCurrent ? " is-current" : ""}${isPrimary && intermission ? " is-intermission" : ""}${isCredit ? " is-credit" : ""}${Math.abs(index - activeIndex) > 1 && !isCurrent && !unsynced ? " is-distant" : ""}`}
-                  aria-current={isCurrent ? "true" : undefined}
-                  aria-label={`${formatSeconds(group.startMs / 1000)} · ${main?.text}`}
-                  disabled={!canSeek || group.startMs / 1000 > track.duration}
-                  onClick={() => {
-                    clearTimeout(resumeTimer.current);
-                    setFollowing(true);
-                    seek(Math.max(0, group.startMs / 1000));
-                  }}
-                >
-                  {isCredit ? (
-                    // 制作信息块：整组小字，不打字、不逐字
-                    group.lines.map((line, lineIndex) => <span key={lineIndex} className="immersive-lyric-credit">{line.text}</span>)
-                  ) : (
-                    <span className="immersive-lyric-text">
-                      {isCurrent ? (
-                        hasWordTiming(main) ? (
-                          <ActiveKaraokeLine words={main.words} lineEndMs={main.endMs} />
-                        ) : (
-                          <>
-                            <span className="immersive-lyric-placeholder type-caret" aria-hidden="true">{main?.text}</span>
-                            <span className="immersive-lyric-typing"><TypewriterText key={main?.text} text={main?.text ?? ""} /></span>
-                          </>
-                        )
-                      ) : main?.text}
-                    </span>
-                  )}
-                  {!isCredit && showRoman && main?.roman ? <small className="immersive-lyric-roman">{main.roman.text}</small> : null}
-                  {!isCredit && showTranslation && (main?.translations ?? []).map((translation, translationIndex) => <small key={`t-${translationIndex}`}>{translation.text}</small>)}
-                  {!isCredit && showTranslation && group.lines.slice(1).map((line, translationIndex) => <small key={translationIndex}>{line.text}</small>)}
-                  {group.background.map((line, bgIndex) => (
-                    <small key={`bg-${bgIndex}`} className="immersive-lyric-bg">
-                      {isCurrent && hasWordTiming(line) ? (
-                        <ActiveKaraokeLine words={line.words} lineEndMs={line.endMs} />
-                      ) : line.text}
-                    </small>
-                  ))}
-                </button>
-              );
-            })}
+        <div className="immersive-lyrics-viewport">
+          <div ref={scrollRef} className="immersive-lyrics-scroll" tabIndex={0} aria-label="滚动歌词" onWheel={pauseFollowing} onPointerDown={pauseFollowing} onKeyDown={(event) => { if (["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End", "Tab"].includes(event.key)) pauseFollowing(); }}>
+            <div style={{ paddingBlock: centerPadding }}>
+              {groups.map((group, index) => {
+                const main = group.lines[0];
+                const isCurrent = activeSet.has(index);
+                const isPrimary = index === activeIndex;
+                const isCredit = (main?.role ?? "main") === "credit";
+                return (
+                  <button
+                    key={`${track.id}-${group.startMs}-${index}`}
+                    ref={(element) => { lineRefs.current[index] = element; }}
+                    className={`immersive-lyric-line${isCurrent ? " is-current" : ""}${isPrimary && intermission ? " is-intermission" : ""}${isCredit ? " is-credit" : ""}${Math.abs(index - activeIndex) > 1 && !isCurrent && !unsynced ? " is-distant" : ""}`}
+                    aria-current={isCurrent ? "true" : undefined}
+                    aria-label={`${formatSeconds(group.startMs / 1000)} · ${main?.text}`}
+                    disabled={!canSeek || group.startMs / 1000 > track.duration}
+                    onClick={() => {
+                      clearTimeout(resumeTimer.current);
+                      setFollowing(true);
+                      seek(Math.max(0, group.startMs / 1000));
+                    }}
+                  >
+                    {isCredit ? (
+                      // 制作信息块：整组小字，不打字、不逐字
+                      group.lines.map((line, lineIndex) => <span key={lineIndex} className="immersive-lyric-credit">{line.text}</span>)
+                    ) : (
+                      <span className="immersive-lyric-text">
+                        {isCurrent ? (
+                          hasWordTiming(main) ? (
+                            <ActiveKaraokeLine words={main.words} lineEndMs={main.endMs} />
+                          ) : (
+                            <>
+                              <span className="immersive-lyric-placeholder type-caret" aria-hidden="true">{main?.text}</span>
+                              <span className="immersive-lyric-typing"><TypewriterText key={main?.text} text={main?.text ?? ""} /></span>
+                            </>
+                          )
+                        ) : main?.text}
+                      </span>
+                    )}
+                    {!isCredit && showRoman && main?.roman ? <small className="immersive-lyric-roman">{main.roman.text}</small> : null}
+                    {!isCredit && showTranslation && (main?.translations ?? []).map((translation, translationIndex) => <small key={`t-${translationIndex}`}>{translation.text}</small>)}
+                    {!isCredit && showTranslation && group.lines.slice(1).map((line, translationIndex) => <small key={translationIndex}>{line.text}</small>)}
+                    {group.background.map((line, bgIndex) => (
+                      <small key={`bg-${bgIndex}`} className="immersive-lyric-bg">
+                        {isCurrent && hasWordTiming(line) ? (
+                          <ActiveKaraokeLine words={line.words} lineEndMs={line.endMs} />
+                        ) : line.text}
+                      </small>
+                    ))}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       ) : (

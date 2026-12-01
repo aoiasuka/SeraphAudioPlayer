@@ -37,7 +37,17 @@ import {
   HISTORY_WINDOW_SEC,
 } from "@/lib/analysis/types";
 import { isTauriRuntime } from "@/lib/tauri";
-import { PAGE_FIELD_POINTS } from "@/lib/analysis/fieldDensity";
+import {
+  PAGE_FIELD_POINTS,
+  createAdaptiveFieldQuality,
+  resolveDynamicFieldPixelRatio,
+  type FieldQualityMode,
+} from "@/lib/analysis/fieldDensity";
+import {
+  createScatterFrameCache,
+  type ScatterTrailSample,
+  type StaticLayerCache,
+} from "@/lib/analysis/canvasCache";
 import { createAnalysisSession, pollVisualizer, visualizerPoller } from "@/lib/analysis/polling";
 import { cn } from "@/lib/utils";
 import {
@@ -305,6 +315,7 @@ export function AnalysisPage() {
     spectrogramMode,
     scopeSplit,
     scopeTrigger,
+    fieldQualityMode,
     layoutMode,
     customLayout,
     setPanelVisible,
@@ -352,14 +363,27 @@ export function AnalysisPage() {
 
   const viewRef = useRef(createAnalysisView());
   const colorsRef = useRef<ArchiveColors | null>(null);
-  const trailRef = useRef<Float32Array[]>([]);
+  const trailRef = useRef<ScatterTrailSample[]>([]);
+  const lastScatterSourceRef = useRef<Float32Array | null>(null);
   const cursorBinRef = useRef<number | null>(null);
   const spectrumGeomRef = useRef<SpectrumGeometry | null>(null);
+  const spectrumBgRef = useRef<StaticLayerCache | undefined>(undefined);
+  const levelsBgRef = useRef<StaticLayerCache | undefined>(undefined);
+  const fieldCacheRef = useRef(createScatterFrameCache(16));
+  const fieldQualityRef = useRef(createAdaptiveFieldQuality({ slowDrawMs: 14, mode: fieldQualityMode }));
   const heatCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const spectroCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(
     null
   );
   const lastDrawRef = useRef(0);
+  const lastFrameGapRef = useRef(0);
+  const lastTextAtRef = useRef(-Infinity);
+  const spectrumDirtyRef = useRef(false);
+  const wakeLoopRef = useRef<((spectrumOnly?: boolean) => void) | null>(null);
+
+  useEffect(() => {
+    fieldQualityRef.current.setMode(fieldQualityMode);
+  }, [fieldQualityMode]);
 
   // 设置项经 ref 供渲染循环读取（不重建 rAF 循环）
   const optsRef = useRef({
@@ -473,60 +497,100 @@ export function AnalysisPage() {
     let disposed = false;
     let raf = 0;
 
+    const drawCanvas = (
+      canvasRef: React.RefObject<HTMLCanvasElement | null>,
+      painter: (ctx: CanvasRenderingContext2D, w: number, h: number) => void
+    ) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const size = canvas.parentElement
+        ? sizesRef.current.get(canvas.parentElement)
+        : undefined;
+      const prepared = prepCanvas(canvas, size);
+      if (!prepared) return;
+      painter(prepared.ctx, prepared.w, prepared.h);
+    };
+
+    const updateSpectrumCursorMeta = (view: ReturnType<typeof createAnalysisView>) => {
+      if (spectrumMeta.current) {
+        const bin = cursorBinRef.current;
+        spectrumMeta.current.textContent =
+          bin === null
+            ? `${ANALYSIS_BIN_COUNT} BANDS · 20Hz–20kHz`
+            : `${formatFreq(binFreq(bin, ANALYSIS_BIN_COUNT))} Hz · ${view.spectrumDb[bin].toFixed(1)} dB`;
+      }
+    };
+
     const renderLoop = () => {
       if (disposed || document.visibilityState === "hidden") return;
       raf = window.requestAnimationFrame(renderLoop);
       if (editingRef.current) return; // 图纸模式：冻结仪表渲染，帧预算让给拖拽
-      const now = performance.now() / 1000;
+      const nowMs = performance.now();
+      const now = nowMs / 1000;
       const opts = optsRef.current;
+      const view = viewRef.current;
+      const colors = (colorsRef.current ??= resolveArchiveColors());
+      const qualityProfile = fieldQualityRef.current.current();
       const minInterval = opts.standby
         ? DRAW_INTERVAL_STANDBY
-        : DRAW_INTERVAL_ACTIVE;
-      if (now - lastDrawRef.current < minInterval) return;
-      lastDrawRef.current = now;
+        : qualityProfile.tier === "eco"
+          ? 1 / 30
+          : DRAW_INTERVAL_ACTIVE;
 
-      const view = viewRef.current;
-      stepAnalysisView(view, now);
-      const colors = (colorsRef.current ??= resolveArchiveColors());
-
-      // 声场余晖：保留最近 6 帧散点
-      const trail = trailRef.current;
-      if (view.stereo.pts.length > 0) {
-        const latest = trail[trail.length - 1];
-        if (!latest || latest !== view.stereo.pts) {
-          trail.push(view.stereo.pts);
-          if (trail.length > 6) trail.shift();
-        }
+      if (spectrumDirtyRef.current && now - lastDrawRef.current < minInterval) {
+        spectrumDirtyRef.current = false;
+        drawCanvas(spectrumCanvas, (ctx, w, h) => {
+          spectrumGeomRef.current = drawSpectrumChart(
+            ctx,
+            w,
+            h,
+            view,
+            colors,
+            cursorBinRef.current,
+            { showPeakHold: opts.spectrumShowPeakHold },
+            spectrumBgRef
+          );
+        });
+        updateSpectrumCursorMeta(view);
+        return;
       }
 
-      const draw = (
-        canvasRef: React.RefObject<HTMLCanvasElement | null>,
-        painter: (ctx: CanvasRenderingContext2D, w: number, h: number) => void
-      ) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const size = canvas.parentElement
-          ? sizesRef.current.get(canvas.parentElement)
-          : undefined;
-        const prepared = prepCanvas(canvas, size);
-        if (!prepared) return;
-        painter(prepared.ctx, prepared.w, prepared.h);
-      };
+      if (now - lastDrawRef.current < minInterval) return;
+      const frameGapMs = lastFrameGapRef.current > 0 ? nowMs - lastFrameGapRef.current : 16.67;
+      lastFrameGapRef.current = nowMs;
+      lastDrawRef.current = now;
+      spectrumDirtyRef.current = false;
 
-      draw(loudBarCanvas, (ctx, w, h) =>
+      const drawStart = performance.now();
+      stepAnalysisView(view, now);
+
+      // 声场余晖：按真实时间窗口（约 250ms）保持分帧离屏缓存
+      const trail = trailRef.current;
+      if (!opts.standby && view.stereo.pts.length > 0 && view.stereo.pts !== lastScatterSourceRef.current) {
+        lastScatterSourceRef.current = view.stereo.pts;
+        trail.push({ points: view.stereo.pts, capturedAtMs: nowMs });
+        if (trail.length > 16) trail.shift();
+      }
+      while (trail.length > 0 && nowMs - trail[0].capturedAtMs > 280) {
+        trail.shift();
+      }
+
+      drawCanvas(loudBarCanvas, (ctx, w, h) =>
         drawLoudnessDeviationBar(ctx, w, h, view, colors)
       );
-      draw(levelsCanvas, (ctx, w, h) => {
+      drawCanvas(levelsCanvas, (ctx, w, h) => {
         if (opts.levelsMode === "vu") {
           drawVuMeter(ctx, w, h, view, colors);
         } else {
           drawLevelsMeter(ctx, w, h, view, colors, {
             showPeak: opts.levelsShowPeak,
             showRms: opts.levelsShowRms,
-          });
+          }, levelsBgRef);
         }
       });
-      draw(fieldCanvas, (ctx, w, h) =>
+      const dynRatio = resolveDynamicFieldPixelRatio(window.devicePixelRatio || 1, qualityProfile.maxPixelRatio);
+      const pageMaxPoints = Math.min(PAGE_FIELD_POINTS, qualityProfile.maxPoints);
+      drawCanvas(fieldCanvas, (ctx, w, h) =>
         drawSoundField(
           ctx,
           w,
@@ -535,10 +599,17 @@ export function AnalysisPage() {
           colors,
           opts.fieldMode,
           trail,
-          opts.fieldShowCorrelation
+          opts.fieldShowCorrelation,
+          {
+            cache: fieldCacheRef.current,
+            maxPoints: pageMaxPoints,
+            trailFrames: qualityProfile.trailFrames * 2,
+            dynamicPixelRatio: dynRatio,
+            nowMs,
+          }
         )
       );
-      draw(spectrumCanvas, (ctx, w, h) => {
+      drawCanvas(spectrumCanvas, (ctx, w, h) => {
         spectrumGeomRef.current = drawSpectrumChart(
           ctx,
           w,
@@ -546,16 +617,17 @@ export function AnalysisPage() {
           view,
           colors,
           cursorBinRef.current,
-          { showPeakHold: opts.spectrumShowPeakHold }
+          { showPeakHold: opts.spectrumShowPeakHold },
+          spectrumBgRef
         );
       });
-      draw(scopeCanvas, (ctx, w, h) =>
+      drawCanvas(scopeCanvas, (ctx, w, h) =>
         drawOscilloscope(ctx, w, h, view, colors, {
           split: opts.scopeSplit,
           trigger: opts.scopeTrigger,
         })
       );
-      draw(cascadeCanvas, (ctx, w, h) => {
+      drawCanvas(cascadeCanvas, (ctx, w, h) => {
         // 瀑布离屏缓存：仅在走纸推进 / 模式 / 尺寸变化时重绘（~11fps），其余帧 blit
         const dpr = window.devicePixelRatio || 1;
         const key = `${view.historyVersion}|${opts.spectrogramMode}|${w}x${h}|${dpr}`;
@@ -590,49 +662,61 @@ export function AnalysisPage() {
         ctx.drawImage(cache.canvas, 0, 0, w, h);
       });
 
-      // 数字读数（直接写 textContent，避免 30fps 重渲染整页）
-      const nodes = readouts.current;
-      const set = (key: string, text: string) => {
-        const el = nodes[key];
-        if (el && el.textContent !== text) el.textContent = text;
-      };
-      set("loudM", fmt1(view.loud.m));
-      set("loudS", fmt1(view.loud.s));
-      set("loudI", fmt1(view.loud.i));
-      set("loudLra", view.loud.lra === null ? "-.-" : view.loud.lra.toFixed(1));
-      set("loudTp", fmt1(view.loud.tpMax));
-      set("peakL", fmt1(view.levels.l.holdDb));
-      set("peakR", fmt1(view.levels.r.holdDb));
-      set("rmsL", fmt1(view.levels.l.rmsDb));
-      set("rmsR", fmt1(view.levels.r.rmsDb));
+      if (!opts.standby && view.hasData) {
+        fieldQualityRef.current.record({
+          drawMs: performance.now() - drawStart,
+          frameGapMs,
+          targetIntervalMs: minInterval > 0 ? minInterval * 1000 : 30,
+          nowMs,
+        });
+      }
 
-      const over = view.loud.tpMax !== null && view.loud.tpMax > -1;
-      nodes.overFlag?.classList.toggle("bg-stamp", over);
-      nodes.overFlag?.classList.toggle("border-stamp", over);
-      nodes.overFlag?.classList.toggle("text-paper", over);
-      nodes.clipFlag?.classList.toggle("bg-stamp", view.levels.clip);
-      nodes.clipFlag?.classList.toggle("border-stamp", view.levels.clip);
-      nodes.clipFlag?.classList.toggle("text-paper", view.levels.clip);
+      updateSpectrumCursorMeta(view);
 
-      if (loudMeta.current) {
-        const dev = view.loud.i === null ? null : view.loud.i - view.loud.target;
-        loudMeta.current.textContent =
-          dev === null ? "" : `Δ TARGET ${dev >= 0 ? "+" : ""}${dev.toFixed(1)} LU`;
+      // 非游标数字读数节流至 ~8Hz，减少高频 DOM textContent 刷新
+      if (nowMs - lastTextAtRef.current >= 125) {
+        lastTextAtRef.current = nowMs;
+        const nodes = readouts.current;
+        const set = (key: string, text: string) => {
+          const el = nodes[key];
+          if (el && el.textContent !== text) el.textContent = text;
+        };
+        set("loudM", fmt1(view.loud.m));
+        set("loudS", fmt1(view.loud.s));
+        set("loudI", fmt1(view.loud.i));
+        set("loudLra", view.loud.lra === null ? "-.-" : view.loud.lra.toFixed(1));
+        set("loudTp", fmt1(view.loud.tpMax));
+        set("peakL", fmt1(view.levels.l.holdDb));
+        set("peakR", fmt1(view.levels.r.holdDb));
+        set("rmsL", fmt1(view.levels.l.rmsDb));
+        set("rmsR", fmt1(view.levels.r.rmsDb));
+
+        const over = view.loud.tpMax !== null && view.loud.tpMax > -1;
+        nodes.overFlag?.classList.toggle("bg-stamp", over);
+        nodes.overFlag?.classList.toggle("border-stamp", over);
+        nodes.overFlag?.classList.toggle("text-paper", over);
+        nodes.clipFlag?.classList.toggle("bg-stamp", view.levels.clip);
+        nodes.clipFlag?.classList.toggle("border-stamp", view.levels.clip);
+        nodes.clipFlag?.classList.toggle("text-paper", view.levels.clip);
+
+        if (loudMeta.current) {
+          const dev = view.loud.i === null ? null : view.loud.i - view.loud.target;
+          loudMeta.current.textContent =
+            dev === null ? "" : `Δ TARGET ${dev >= 0 ? "+" : ""}${dev.toFixed(1)} LU`;
+        }
+        if (fieldMeta.current) {
+          const corr = view.stereo.corr;
+          fieldMeta.current.textContent = `ρ ${corr >= 0 ? "+" : ""}${corr.toFixed(2)}`;
+        }
       }
-      if (fieldMeta.current) {
-        const corr = view.stereo.corr;
-        fieldMeta.current.textContent = `ρ ${corr >= 0 ? "+" : ""}${corr.toFixed(2)}`;
-      }
-      if (spectrumMeta.current) {
-        const bin = cursorBinRef.current;
-        spectrumMeta.current.textContent =
-          bin === null
-            ? `${ANALYSIS_BIN_COUNT} BANDS · 20Hz–20kHz`
-            : `${formatFreq(binFreq(bin, ANALYSIS_BIN_COUNT))} Hz · ${view.spectrumDb[bin].toFixed(1)} dB`;
-      }
+    };
+    wakeLoopRef.current = (spectrumOnly) => {
+      if (spectrumOnly) spectrumDirtyRef.current = true;
     };
     const onVisibilityChange = () => {
       window.cancelAnimationFrame(raf);
+      lastFrameGapRef.current = 0;
+      fieldQualityRef.current.reset();
       if (document.visibilityState !== "hidden") raf = window.requestAnimationFrame(renderLoop);
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -640,6 +724,7 @@ export function AnalysisPage() {
 
     return () => {
       disposed = true;
+      wakeLoopRef.current = null;
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.cancelAnimationFrame(raf);
     };
@@ -819,6 +904,26 @@ export function AnalysisPage() {
                       />
                     </>
                   ) : null}
+                </div>
+              </div>
+              <div className="mt-3 border-t-[1.5px] border-line pt-2.5">
+                <p className="mb-1.5 font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
+                  RENDER QUALITY · 声场画质
+                </p>
+                <div className="grid grid-cols-4 gap-1">
+                  {([
+                    ["auto", "自动"],
+                    ["high", "高"],
+                    ["balanced", "均衡"],
+                    ["eco", "节能"],
+                  ] as Array<[FieldQualityMode, string]>).map(([modeKey, label]) => (
+                    <ModeTab
+                      key={modeKey}
+                      active={fieldQualityMode === modeKey}
+                      label={label}
+                      onClick={() => settings.setFieldQualityMode(modeKey)}
+                    />
+                  ))}
                 </div>
               </div>
               <button
@@ -1094,9 +1199,11 @@ export function AnalysisPage() {
                       geometry,
                       ANALYSIS_BIN_COUNT
                     );
+                    wakeLoopRef.current?.(true);
                   }}
                   onMouseLeave={() => {
                     cursorBinRef.current = null;
+                    wakeLoopRef.current?.(true);
                   }}
                 />
               </div>

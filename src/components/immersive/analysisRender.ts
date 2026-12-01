@@ -1,5 +1,13 @@
 import { clamp, LEVEL_DB_FLOOR, SPECTRUM_DB_FLOOR, type AnalysisView } from "@/lib/analysis/types";
 import { IMMERSIVE_FIELD_TRAIL_ALPHA, immersiveFieldPointSize } from "@/lib/analysis/fieldDensity";
+import {
+  createScatterFrameCache,
+  ensureStaticLayer,
+  getOrRenderScatterSlot,
+  type ScatterFrameCache,
+  type ScatterTrailSample,
+  type StaticLayerCache,
+} from "@/lib/analysis/canvasCache";
 import { formatFreq, type ArchiveColors, type SpectrumGeometry } from "@/lib/analysis/render";
 
 const FONT = '10px "Courier Prime", "Courier New", monospace';
@@ -10,29 +18,9 @@ const TRAIL_DECAY_BASE = 0.8;
 const TRAIL_FRAME_INTERVAL_MS = 1000 / 30;
 const TRAIL_MIN_ALPHA = 0.015;
 
-export interface StaticLayerCache {
-  canvas: HTMLCanvasElement;
-  key: string;
-}
-
-export interface FieldTrailSample {
-  points: Float32Array;
-  capturedAtMs: number;
-}
-
-interface FieldFrameSlot {
-  canvas: HTMLCanvasElement;
-  points: Float32Array | null;
-  key: string;
-}
-
-export interface ImmersiveFieldCache {
-  bg?: StaticLayerCache;
-  slots: FieldFrameSlot[];
-  nextSlot: number;
-  dedupMap: Uint16Array;
-  dedupToken: number;
-}
+export type { StaticLayerCache };
+export type FieldTrailSample = ScatterTrailSample;
+export type ImmersiveFieldCache = ScatterFrameCache;
 
 export interface ImmersiveFieldDrawOptions {
   cache?: ImmersiveFieldCache;
@@ -43,46 +31,7 @@ export interface ImmersiveFieldDrawOptions {
 }
 
 export function createImmersiveFieldCache(): ImmersiveFieldCache {
-  return {
-    slots: [],
-    nextSlot: 0,
-    dedupMap: new Uint16Array(0),
-    dedupToken: 0,
-  };
-}
-
-function createOffscreenCanvas(): HTMLCanvasElement | null {
-  if (typeof document === "undefined") return null;
-  return document.createElement("canvas");
-}
-
-function ensureStaticLayer(
-  cache: StaticLayerCache | undefined,
-  w: number,
-  h: number,
-  scaleX: number,
-  scaleY: number,
-  key: string,
-  painter: (ctx: CanvasRenderingContext2D) => void
-): { cache: StaticLayerCache; ctx: CanvasRenderingContext2D } | null {
-  const target = cache ?? (() => {
-    const canvas = createOffscreenCanvas();
-    return canvas ? { canvas, key: "" } : null;
-  })();
-  if (!target) return null;
-  const offCtx = target.canvas.getContext("2d");
-  if (!offCtx) return null;
-  const pixelW = Math.max(1, Math.round(w * scaleX));
-  const pixelH = Math.max(1, Math.round(h * scaleY));
-  if (target.key !== key || target.canvas.width !== pixelW || target.canvas.height !== pixelH) {
-    if (target.canvas.width !== pixelW) target.canvas.width = pixelW;
-    if (target.canvas.height !== pixelH) target.canvas.height = pixelH;
-    offCtx.setTransform(pixelW / w, 0, 0, pixelH / h, 0, 0);
-    offCtx.clearRect(0, 0, w, h);
-    painter(offCtx);
-    target.key = key;
-  }
-  return { cache: target, ctx: offCtx };
+  return createScatterFrameCache(FIELD_TRAIL_POOL_SIZE);
 }
 
 function drawImmersiveFieldStatic(
@@ -127,7 +76,7 @@ function drawScatterPoints(
   color: string,
   points: Float32Array,
   maxPoints: number,
-  cache?: ImmersiveFieldCache
+  dedup?: { map: Uint16Array; token: number; backingW: number; backingH: number }
 ) {
   const cx = w / 2;
   const cy = h / 2;
@@ -143,25 +92,6 @@ function drawScatterPoints(
   const drawLimit = Math.min(totalPairs, Math.max(1, maxPoints));
   const stride = totalPairs > drawLimit ? totalPairs / drawLimit : 1;
 
-  const backingW = Math.max(1, Math.round(w * scaleX));
-  const backingH = Math.max(1, Math.round(h * scaleY));
-  let dedupMap: Uint16Array | null = null;
-  let dedupToken = 0;
-  if (cache) {
-    const required = backingW * backingH;
-    if (cache.dedupMap.length < required) {
-      cache.dedupMap = new Uint16Array(required);
-      cache.dedupToken = 0;
-    }
-    cache.dedupToken += 1;
-    if (cache.dedupToken >= 0xffff) {
-      cache.dedupMap.fill(0);
-      cache.dedupToken = 1;
-    }
-    dedupMap = cache.dedupMap;
-    dedupToken = cache.dedupToken;
-  }
-
   ctx.fillStyle = color;
   for (let sampleIdx = 0; sampleIdx < drawLimit; sampleIdx += 1) {
     const pairIndex = stride === 1 ? sampleIdx : Math.floor(sampleIdx * stride);
@@ -173,59 +103,14 @@ function drawScatterPoints(
     if (Math.abs(gx) + Math.abs(gy) > maxDiamondOffset) continue;
     const px = Math.round((cx + gx - pointW / 2) * scaleX);
     const py = Math.round((cy - gy - pointH / 2) * scaleY);
-    if (dedupMap) {
-      if (px < 0 || px >= backingW || py < 0 || py >= backingH) continue;
-      const cell = py * backingW + px;
-      if (dedupMap[cell] === dedupToken) continue;
-      dedupMap[cell] = dedupToken;
+    if (dedup) {
+      if (px < 0 || px >= dedup.backingW || py < 0 || py >= dedup.backingH) continue;
+      const cell = py * dedup.backingW + px;
+      if (dedup.map[cell] === dedup.token) continue;
+      dedup.map[cell] = dedup.token;
     }
     ctx.fillRect(px / scaleX, py / scaleY, pointW, pointH);
   }
-}
-
-function getOrRenderFieldSlot(
-  cache: ImmersiveFieldCache,
-  points: Float32Array,
-  w: number,
-  h: number,
-  dynScaleX: number,
-  dynScaleY: number,
-  maxPoints: number,
-  color: string
-): HTMLCanvasElement | null {
-  const pixelW = Math.max(1, Math.round(w * dynScaleX));
-  const pixelH = Math.max(1, Math.round(h * dynScaleY));
-  const key = `${pixelW}x${pixelH}|${w.toFixed(2)}x${h.toFixed(2)}|${maxPoints}|${color}`;
-
-  for (const slot of cache.slots) {
-    if (slot.points === points && slot.key === key) {
-      return slot.canvas;
-    }
-  }
-
-  let slot: FieldFrameSlot | undefined;
-  if (cache.slots.length < FIELD_TRAIL_POOL_SIZE) {
-    const canvas = createOffscreenCanvas();
-    if (!canvas) return null;
-    slot = { canvas, points: null, key: "" };
-    cache.slots.push(slot);
-  } else {
-    slot = cache.slots[cache.nextSlot];
-    cache.nextSlot = (cache.nextSlot + 1) % FIELD_TRAIL_POOL_SIZE;
-  }
-
-  const offCtx = slot.canvas.getContext("2d");
-  if (!offCtx) return null;
-  if (slot.canvas.width !== pixelW) slot.canvas.width = pixelW;
-  if (slot.canvas.height !== pixelH) slot.canvas.height = pixelH;
-  const effScaleX = pixelW / w;
-  const effScaleY = pixelH / h;
-  offCtx.setTransform(effScaleX, 0, 0, effScaleY, 0, 0);
-  offCtx.clearRect(0, 0, w, h);
-  drawScatterPoints(offCtx, w, h, effScaleX, effScaleY, color, points, maxPoints, cache);
-  slot.points = points;
-  slot.key = key;
-  return slot.canvas;
 }
 
 /** 声场：静态层高清晰度缓存 + 散点按帧离屏缓存与像素格去重 + 数学菱形裁剪。 */
@@ -288,12 +173,24 @@ export function drawImmersiveField(
 
     ctx.globalAlpha = alpha;
     const layerCanvas = cache
-      ? getOrRenderFieldSlot(cache, points, w, h, dynScaleX, dynScaleY, maxPoints, colors.ink)
+      ? getOrRenderScatterSlot(
+          cache,
+          points,
+          w,
+          h,
+          dynScaleX,
+          dynScaleY,
+          maxPoints,
+          colors.ink,
+          (offCtx, effScaleX, effScaleY, dedup) => {
+            drawScatterPoints(offCtx, w, h, effScaleX, effScaleY, colors.ink, points, maxPoints, dedup);
+          }
+        )
       : null;
     if (layerCanvas) {
       ctx.drawImage(layerCanvas, 0, 0, w, h);
     } else {
-      drawScatterPoints(ctx, w, h, scaleX, scaleY, colors.ink, points, maxPoints, cache);
+      drawScatterPoints(ctx, w, h, scaleX, scaleY, colors.ink, points, maxPoints);
     }
   }
   ctx.restore();

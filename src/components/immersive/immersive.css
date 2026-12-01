@@ -73,7 +73,12 @@
 .immersive-lyric-tools { display: flex; flex-shrink: 0; gap: 18px; font-size: 11px; color: var(--ink2); }
 .immersive-lyric-tools button { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .immersive-lyric-tools button:disabled { opacity: 0.45; }
-.immersive-lyrics-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: none; -ms-overflow-style: none; mask-image: linear-gradient(transparent, black 8%, black 90%, transparent); }
+.immersive-lyrics-viewport { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.immersive-lyrics-viewport::before,
+.immersive-lyrics-viewport::after { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; z-index: 2; }
+.immersive-lyrics-viewport::before { top: 0; height: 8%; background: linear-gradient(to bottom, var(--paper), transparent); }
+.immersive-lyrics-viewport::after { bottom: 0; height: 10%; background: linear-gradient(to top, var(--paper), transparent); }
+.immersive-lyrics-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: none; -ms-overflow-style: none; }
 .immersive-lyrics-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .immersive-lyrics-scroll:focus-visible { outline: 1px solid var(--stamp); outline-offset: -2px; }
 .immersive-lyric-line { position: relative; display: block; width: 100%; text-align: left; padding: 16px 18px; margin: 5px 0; color: var(--ink2); line-height: 1.65; font-family: var(--serif); font-size: var(--lyric-size); overflow-wrap: anywhere; }
@@ -126,6 +131,7 @@
 .immersive-analysis-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 24px; }
 .immersive-analysis-heading h2 { font-family: var(--serif); font-size: 19px; white-space: nowrap; }
 .immersive-analysis-heading h2 small { font: 9px var(--tw); color: var(--ink2); letter-spacing: 1.5px; margin-left: 12px; }
+.immersive-analysis-actions { display: inline-flex; align-items: center; gap: 16px; }
 .immersive-analysis-heading button { font-size: 11px; color: var(--ink2); white-space: nowrap; }
 .immersive-spectrum-legend { display: flex; align-items: center; gap: 20px; font-size: 10px; color: var(--ink2); margin: 14px 0 12px; }
 .immersive-spectrum-legend > span { display: inline-flex; align-items: center; gap: 7px; }

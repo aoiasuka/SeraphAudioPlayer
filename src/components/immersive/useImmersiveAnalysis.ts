@@ -4,6 +4,7 @@ import {
   createAdaptiveFieldQuality,
   fieldPixelRatio,
   resolveDynamicFieldPixelRatio,
+  type FieldQualityMode,
 } from "@/lib/analysis/fieldDensity";
 import { createAnalysisSession, pollVisualizer } from "@/lib/analysis/polling";
 import { applyAnalysisFrame, createAnalysisView, stepAnalysisView } from "@/lib/analysis/view";
@@ -27,7 +28,7 @@ const TEXT_UPDATE_INTERVAL_MS = 125;
 const TRAIL_EXPIRE_MS = (1000 / 30) * 14;
 const MAX_TRAIL_SAMPLES = IMMERSIVE_FIELD_TRAIL_FRAMES * 2;
 
-export function useImmersiveAnalysis(playing: boolean, frozen: boolean) {
+export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityMode: FieldQualityMode = "auto") {
   const [context] = useState(() => ({
     view: createAnalysisView(),
     sessionId: createAnalysisSession(),
@@ -37,7 +38,7 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean) {
     fieldCache: createImmersiveFieldCache(),
     spectrumBg: { current: undefined as StaticLayerCache | undefined },
     levelsBg: { current: undefined as StaticLayerCache | undefined },
-    quality: createAdaptiveFieldQuality({ slowDrawMs: 12 }),
+    quality: createAdaptiveFieldQuality({ slowDrawMs: 12, mode: qualityMode }),
   }));
   const spectrumRef = useRef<HTMLCanvasElement>(null);
   const fieldRef = useRef<HTMLCanvasElement>(null);
@@ -300,6 +301,11 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean) {
       if (scheduleRef.current === schedule) scheduleRef.current = undefined;
     };
   }, [context]);
+
+  useEffect(() => {
+    context.quality.setMode(qualityMode);
+    scheduleRef.current?.({ immediate: true });
+  }, [context, qualityMode]);
 
   useEffect(() => {
     context.quality.reset();

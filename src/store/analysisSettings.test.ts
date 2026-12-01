@@ -18,6 +18,7 @@ describe("analysis settings store (v0.4.8)", () => {
     expect(state.panels).toEqual(DEFAULT_ANALYSIS_SETTINGS.panels);
     expect(state.levelsMode).toBe("bar");
     expect(state.fieldMode).toBe("polar");
+    expect(state.fieldQualityMode).toBe("auto");
     expect(state.scopeTrigger).toBe(true);
   });
 
@@ -64,6 +65,7 @@ describe("analysis settings store (v0.4.8)", () => {
       loudnessTarget: 999,
       levelsMode: "nonsense",
       fieldMode: "lissajous",
+      fieldQualityMode: "invalid-tier",
       scopeTrigger: 0,
     });
     expect(migrated.panels.loudness).toBe(true); // 坏值回默认
@@ -71,6 +73,7 @@ describe("analysis settings store (v0.4.8)", () => {
     expect(migrated.loudnessTarget).toBe(-14);
     expect(migrated.levelsMode).toBe("bar");
     expect(migrated.fieldMode).toBe("lissajous");
+    expect(migrated.fieldQualityMode).toBe("auto");
     expect(migrated.scopeTrigger).toBe(true);
   });
 });

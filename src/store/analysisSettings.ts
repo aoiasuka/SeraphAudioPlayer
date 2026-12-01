@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import type { FieldQualityMode } from "@/lib/analysis/fieldDensity";
 import type { SoundFieldMode, SpectrogramMode } from "@/lib/analysis/render";
 import { sanitizeGridLayout, type GridLayout } from "@/lib/analysis/gridLayout";
 
@@ -48,6 +49,8 @@ interface AnalysisSettingsData {
   scopeSplit: boolean;
   /** 示波器零交叉触发对齐（稳定周期波形） */
   scopeTrigger: boolean;
+  /** 声场渲染画质模式：自动自适应 / 高画质 / 均衡 / 节能 */
+  fieldQualityMode: FieldQualityMode;
   /** 宽屏布局模式：自动补位 / 用户自定义网格 */
   layoutMode: AnalysisLayoutMode;
   /** 自定义 12×12 网格布局（六面板 rect；隐藏面板的位置也保留） */
@@ -67,6 +70,7 @@ interface AnalysisSettingsState extends AnalysisSettingsData {
   setSpectrogramMode: (mode: SpectrogramMode) => void;
   setScopeSplit: (value: boolean) => void;
   setScopeTrigger: (value: boolean) => void;
+  setFieldQualityMode: (mode: FieldQualityMode) => void;
   /** 提交编辑模式的布局（同时切到 custom 模式） */
   setCustomLayout: (layout: GridLayout) => void;
   /** 回到自动布局（保留 customLayout 以便再次切回） */
@@ -96,12 +100,17 @@ export const DEFAULT_ANALYSIS_SETTINGS: AnalysisSettingsData = {
   spectrogramMode: "ridge",
   scopeSplit: false,
   scopeTrigger: true,
+  fieldQualityMode: "auto",
   layoutMode: "auto",
   customLayout: null,
 };
 
 function asBool(value: unknown, fallback: boolean) {
   return typeof value === "boolean" ? value : fallback;
+}
+
+function asQualityMode(value: unknown): FieldQualityMode {
+  return value === "high" || value === "balanced" || value === "eco" ? value : "auto";
 }
 
 /** 宽松迁移：逐字段类型校验，坏值回落默认（导入的配置也走这里兜底） */
@@ -139,6 +148,7 @@ export function migrateAnalysisSettings(persisted: unknown): AnalysisSettingsDat
     spectrogramMode: state.spectrogramMode === "heat" ? "heat" : "ridge",
     scopeSplit: asBool(state.scopeSplit, false),
     scopeTrigger: asBool(state.scopeTrigger, true),
+    fieldQualityMode: asQualityMode(state.fieldQualityMode),
     layoutMode,
     customLayout,
   };
@@ -165,6 +175,7 @@ export const useAnalysisSettingsStore = create<AnalysisSettingsState>()(
       setSpectrogramMode: (spectrogramMode) => set({ spectrogramMode }),
       setScopeSplit: (scopeSplit) => set({ scopeSplit }),
       setScopeTrigger: (scopeTrigger) => set({ scopeTrigger }),
+      setFieldQualityMode: (fieldQualityMode) => set({ fieldQualityMode }),
       setCustomLayout: (customLayout) =>
         set({ customLayout, layoutMode: "custom" }),
       setLayoutMode: (layoutMode) => set({ layoutMode }),
@@ -195,6 +206,7 @@ export const useAnalysisSettingsStore = create<AnalysisSettingsState>()(
         spectrogramMode: state.spectrogramMode,
         scopeSplit: state.scopeSplit,
         scopeTrigger: state.scopeTrigger,
+        fieldQualityMode: state.fieldQualityMode,
         layoutMode: state.layoutMode,
         customLayout: state.customLayout,
       }),

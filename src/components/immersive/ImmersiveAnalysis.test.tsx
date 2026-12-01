@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnalysisFrame } from "@/lib/analysis/types";
 import { encodeAnalysisFrame } from "@/lib/analysis/wire.testutil";
 import { usePlayerStore } from "@/store/player";
+import { useAnalysisSettingsStore } from "@/store/analysisSettings";
 import { useImmersiveStore } from "@/store/immersive";
 import { AnalysisPage } from "@/components/pages/main-pages/AnalysisPage";
 import { ImmersiveAnalysis } from "./ImmersiveAnalysis";
@@ -42,6 +43,7 @@ beforeEach(() => {
   bridge.invoke.mockImplementation(async (_command: string, args: { request: { requestId: string } }) => frame(args.request.requestId, ++sequence));
   usePlayerStore.setState({ isPlaying: true, currentTime: 42 });
   useImmersiveStore.setState({ isOpen: false, mode: "lyrics" });
+  useAnalysisSettingsStore.getState().resetAnalysisSettings();
 });
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -209,12 +211,16 @@ describe("沉浸分析的真实数据与生命周期", () => {
     if (levels) expect(clears.filter((c) => c === levels).length).toBe(levelsClearsBeforeCursor);
   });
 
-  it("纯浏览器不伪造分析数据，冻结和键盘游标仍可使用", async () => {
+  it("纯浏览器不伪造分析数据，冻结、画质切换和键盘游标仍可使用", async () => {
     bridge.desktop = false;
     render(<ImmersiveAnalysis />);
     await advance(100);
     expect(bridge.invoke).not.toHaveBeenCalled();
     expect(screen.getByLabelText("声道相关度")).toHaveTextContent("—");
+    const qualityBtn = screen.getByRole("button", { name: "画质：自动" });
+    fireEvent.click(qualityBtn);
+    expect(useAnalysisSettingsStore.getState().fieldQualityMode).toBe("high");
+    expect(screen.getByRole("button", { name: "画质：高" })).toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("img", { name: /频谱，可用/ }), { key: "End" });
     await advance(50);
     expect(screen.getByText(/20.00 kHz \/ — dBFS/)).toBeInTheDocument();

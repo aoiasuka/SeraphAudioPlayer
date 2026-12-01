@@ -1,15 +1,37 @@
 import { useState } from "react";
+import type { FieldQualityMode } from "@/lib/analysis/fieldDensity";
+import { useAnalysisSettingsStore } from "@/store/analysisSettings";
 import { usePlayerStore } from "@/store/player";
 import { useImmersiveAnalysis } from "./useImmersiveAnalysis";
 
+const QUALITY_MODES: readonly FieldQualityMode[] = ["auto", "high", "balanced", "eco"];
+const QUALITY_LABELS: Record<FieldQualityMode, string> = {
+  auto: "画质：自动",
+  high: "画质：高",
+  balanced: "画质：均衡",
+  eco: "画质：节能",
+};
+
 export function ImmersiveAnalysis() {
   const playing = usePlayerStore((s) => s.isPlaying);
+  const qualityMode = useAnalysisSettingsStore((s) => s.fieldQualityMode);
+  const setQualityMode = useAnalysisSettingsStore((s) => s.setFieldQualityMode);
   const [frozen, setFrozen] = useState(false);
-  const analysis = useImmersiveAnalysis(playing, frozen);
+  const analysis = useImmersiveAnalysis(playing, frozen, qualityMode);
+  const cycleQuality = () => {
+    const next = QUALITY_MODES[(QUALITY_MODES.indexOf(qualityMode) + 1) % QUALITY_MODES.length];
+    setQualityMode(next);
+  };
   return (
     <div className="immersive-analysis">
       <section className="immersive-spectrum" aria-label="频谱分析">
-        <header className="immersive-analysis-heading"><h2>频谱分析 <small>/ SPECTRUM</small></h2><button aria-pressed={frozen} onClick={() => setFrozen((value) => !value)}>{frozen ? "继续分析" : "冻结画面"}</button></header>
+        <header className="immersive-analysis-heading">
+          <h2>频谱分析 <small>/ SPECTRUM</small></h2>
+          <div className="immersive-analysis-actions">
+            <button type="button" onClick={cycleQuality} aria-pressed={qualityMode !== "auto"} title="切换声场画质档位（自动 / 高 / 均衡 / 节能）">{QUALITY_LABELS[qualityMode]}</button>
+            <button aria-pressed={frozen} onClick={() => setFrozen((value) => !value)}>{frozen ? "继续分析" : "冻结画面"}</button>
+          </div>
+        </header>
         <div className="immersive-spectrum-legend"><span><i className="immersive-legend-bar" />瞬时频谱</span><span><i className="immersive-legend-peak" />峰值保持</span><span ref={analysis.frameTimeRef}>FRAME / --:--</span></div>
         <div className="immersive-canvas"><canvas ref={analysis.spectrumRef} tabIndex={0} role="img" aria-label="频谱，可用左右方向键查看频段" aria-describedby="immersive-spectrum-readout" onPointerMove={analysis.onPointerMove} onPointerLeave={analysis.onPointerLeave} onKeyDown={analysis.onKeyDown} /></div>
         <div className="immersive-analysis-readout"><output id="immersive-spectrum-readout" ref={analysis.frequencyRef}>20 Hz — 20 kHz · dBFS</output><span ref={analysis.statusRef}>等待音频信号</span></div>

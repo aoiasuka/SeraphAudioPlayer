@@ -56,6 +56,7 @@ export function fieldPixelRatio(devicePixelRatio: number): number {
 }
 
 export type FieldQualityTier = "high" | "balanced" | "eco";
+export type FieldQualityMode = "auto" | FieldQualityTier;
 
 export interface FieldQualityProfile {
   tier: FieldQualityTier;
@@ -100,6 +101,7 @@ export function resolveDynamicFieldPixelRatio(
 }
 
 export interface AdaptiveFieldQualityOptions {
+  mode?: FieldQualityMode;
   /** 单帧绘制超过该耗时（ms）记为慢帧。 */
   slowDrawMs?: number;
   /** 连续多少次慢帧或显著丢帧后降档。 */
@@ -111,8 +113,9 @@ export interface AdaptiveFieldQualityOptions {
 }
 
 /**
- * 声场自适应画质控制器：优先保障 30 FPS 流畅度与交互跟手，
- * 在持续慢帧/丢帧时降档，持续稳定一段时间后逐级回升。
+ * 声场自适应画质控制器：优先保障流畅度与交互跟手，
+ * 同时感知 JS 绘图耗时和 GPU/合成器导致的帧间隔拉长；
+ * 支持固定画质档位或自动升降档。
  */
 export function createAdaptiveFieldQuality(options: AdaptiveFieldQualityOptions = {}) {
   const slowDrawMs = options.slowDrawMs ?? 16;
@@ -120,23 +123,41 @@ export function createAdaptiveFieldQuality(options: AdaptiveFieldQualityOptions 
   const upgradeAfter = options.upgradeAfterSmoothFrames ?? 150;
   const upgradeCooldownMs = options.upgradeCooldownMs ?? 5000;
 
+  let mode: FieldQualityMode = options.mode ?? "auto";
   let tierIndex = 0;
   let slowStreak = 0;
   let smoothStreak = 0;
   let lastTierChangeAt = -Infinity;
 
+  const activeProfile = (): FieldQualityProfile =>
+    mode === "auto" ? FIELD_QUALITY_PROFILES[TIER_ORDER[tierIndex]] : FIELD_QUALITY_PROFILES[mode];
+
   return {
     current(): FieldQualityProfile {
-      return FIELD_QUALITY_PROFILES[TIER_ORDER[tierIndex]];
+      return activeProfile();
+    },
+    mode(): FieldQualityMode {
+      return mode;
+    },
+    setMode(nextMode: FieldQualityMode) {
+      mode = nextMode;
+      slowStreak = 0;
+      smoothStreak = 0;
+      if (nextMode !== "auto") {
+        tierIndex = TIER_ORDER.indexOf(nextMode);
+      }
     },
     reset() {
       slowStreak = 0;
       smoothStreak = 0;
     },
     record(sample: { drawMs: number; frameGapMs: number; targetIntervalMs: number; nowMs: number }): FieldQualityProfile {
+      if (mode !== "auto") return activeProfile();
       const { drawMs, frameGapMs, targetIntervalMs, nowMs } = sample;
-      const dropped = frameGapMs > targetIntervalMs * 1.65;
-      const slow = drawMs > slowDrawMs || (dropped && drawMs > 8);
+      // 忽略切后台/休眠造成的超长间隔（>500ms），但捕获持续 GPU/合成器阻塞引起的掉帧（>48ms 或 >2x 目标周期）。
+      const gpuStalled = frameGapMs < 500 && frameGapMs > Math.max(48, targetIntervalMs * 2);
+      const dropped = frameGapMs < 500 && frameGapMs > targetIntervalMs * 1.65;
+      const slow = drawMs > slowDrawMs || gpuStalled || (dropped && drawMs > 8);
       if (slow) {
         slowStreak += 1;
         smoothStreak = 0;
@@ -158,7 +179,7 @@ export function createAdaptiveFieldQuality(options: AdaptiveFieldQualityOptions 
           smoothStreak = 0;
         }
       }
-      return FIELD_QUALITY_PROFILES[TIER_ORDER[tierIndex]];
+      return activeProfile();
     },
   };
 }

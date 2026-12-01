@@ -111,5 +111,24 @@ describe("声场散点密度", () => {
       controller.record({ drawMs: 4, frameGapMs: 33, targetIntervalMs: 33, nowMs: 3000 + i * 33 });
     }
     expect(controller.current().tier).toBe("high");
+
+    // 即使 JS 耗时很低，连续 GPU/合成器阻塞导致帧间隔 >48ms 也会自动降档；切后台长间隔(>500ms)不误判
+    controller.record({ drawMs: 2, frameGapMs: 800, targetIntervalMs: 16, nowMs: 3200 });
+    controller.record({ drawMs: 2, frameGapMs: 800, targetIntervalMs: 16, nowMs: 3300 });
+    controller.record({ drawMs: 2, frameGapMs: 800, targetIntervalMs: 16, nowMs: 3400 });
+    expect(controller.current().tier).toBe("high");
+    for (let i = 0; i < 3; i += 1) {
+      controller.record({ drawMs: 2, frameGapMs: 65, targetIntervalMs: 16, nowMs: 3500 + i * 65 });
+    }
+    expect(controller.current().tier).toBe("balanced");
+
+    // 固定画质模式不受慢帧影响
+    controller.setMode("high");
+    for (let i = 0; i < 5; i += 1) {
+      controller.record({ drawMs: 30, frameGapMs: 80, targetIntervalMs: 16, nowMs: 4000 + i * 80 });
+    }
+    expect(controller.current().tier).toBe("high");
+    controller.setMode("eco");
+    expect(controller.current().tier).toBe("eco");
   });
 });
