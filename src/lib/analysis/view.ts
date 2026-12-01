@@ -8,6 +8,7 @@
  * - 数据断流（暂停/停止）超过 0.25s 后所有量优雅衰减，瀑布继续走纸
  */
 
+import { smoothingFactor } from "./smoothing";
 import {
   ANALYSIS_BIN_COUNT,
   HISTORY_INTERVAL_SEC,
@@ -35,8 +36,15 @@ const CLIP_THRESHOLD_DB = -0.01;
 const HISTORY_MAX_CATCH_UP_ROWS = 4;
 /** 断流判定：超过该间隔没有新帧就进入衰减模式 */
 const STALE_AFTER_SEC = 0.25;
+/** 与刷新率无关的一阶时间常数（秒）：在 144Hz/60Hz rAF 间平滑插值，消除 30Hz 阶梯感 */
+const SPECTRUM_ATTACK_TAU_SEC = 0.022;
+const SPECTRUM_RELEASE_TAU_SEC = 0.125;
+const RMS_ATTACK_TAU_SEC = 0.095;
+const RMS_RELEASE_TAU_SEC = 0.37;
 /** VU 表针一阶弹道时间常数：300ms 到稳态 99%（IEC 60268-17 语义）→ τ≈65ms */
 const VU_TAU_SEC = 0.065;
+const CORR_TAU_SEC = 0.15;
+const LOUD_GLIDE_TAU_SEC = 0.11;
 /** 后端波形抽取步长（每 2 帧 1 点），换算窗口时长用 */
 const WAVE_DECIMATION = 2;
 
@@ -77,11 +85,56 @@ export function createAnalysisView(): AnalysisView {
     ),
     historyHead: HISTORY_ROWS - 1,
     historyVersion: 0,
+    targetSpectrumDb: new Float32Array(ANALYSIS_BIN_COUNT).fill(SPECTRUM_DB_FLOOR),
+    targetLevels: {
+      l: { rmsDb: LEVEL_DB_FLOOR, peakDb: LEVEL_DB_FLOOR },
+      r: { rmsDb: LEVEL_DB_FLOOR, peakDb: LEVEL_DB_FLOOR },
+    },
+    targetCorr: 0,
+    targetLoud: { m: null, s: null },
+    steppedSinceFrame: false,
     lastFrameAt: -10,
     lastStepAt: -10,
     lastHistoryAt: -10,
     hasData: false,
   };
+}
+
+function advanceBallistics(view: AnalysisView, dt: number) {
+  const kSpecUp = smoothingFactor(dt, SPECTRUM_ATTACK_TAU_SEC);
+  const kSpecDown = smoothingFactor(dt, SPECTRUM_RELEASE_TAU_SEC);
+  for (let i = 0; i < view.spectrumDb.length; i += 1) {
+    const target = view.targetSpectrumDb[i];
+    const k = target > view.spectrumDb[i] ? kSpecUp : kSpecDown;
+    view.spectrumDb[i] += (target - view.spectrumDb[i]) * k;
+  }
+
+  const kVu = smoothingFactor(dt, VU_TAU_SEC);
+  const kRmsUp = smoothingFactor(dt, RMS_ATTACK_TAU_SEC);
+  const kRmsDown = smoothingFactor(dt, RMS_RELEASE_TAU_SEC);
+  const stepChannel = (
+    channel: ChannelLevelView,
+    target: { rmsDb: number; peakDb: number }
+  ) => {
+    const kRms = target.rmsDb > channel.rmsDb ? kRmsUp : kRmsDown;
+    channel.rmsDb += (target.rmsDb - channel.rmsDb) * kRms;
+    channel.vuDb += (target.rmsDb - channel.vuDb) * kVu;
+    channel.peakDb = Math.max(target.peakDb, channel.peakDb - dt * 60);
+  };
+  stepChannel(view.levels.l, view.targetLevels.l);
+  stepChannel(view.levels.r, view.targetLevels.r);
+
+  const kLoud = smoothingFactor(dt, LOUD_GLIDE_TAU_SEC);
+  const glideLoud = (current: number | null, target: number | null) => {
+    if (target === null) return current;
+    if (current === null) return target;
+    return current + (target - current) * kLoud;
+  };
+  view.loud.m = glideLoud(view.loud.m, view.targetLoud.m);
+  view.loud.s = glideLoud(view.loud.s, view.targetLoud.s);
+
+  const kCorr = smoothingFactor(dt, CORR_TAU_SEC);
+  view.stereo.corr += (view.targetCorr - view.stereo.corr) * kCorr;
 }
 
 /** 换曲目：与后端 reset_analysis_meters 配套，清掉会话累计量（积分/LRA/真峰最大） */
@@ -98,41 +151,34 @@ export function applyAnalysisFrame(
   frame: AnalysisFrame,
   now: number
 ) {
-  const dt = clamp(now - (view.lastFrameAt > 0 ? view.lastFrameAt : now - 0.033), 0.001, 0.2);
+  const prevFrameAt = view.lastFrameAt;
+  const dt = clamp(now - (prevFrameAt > 0 ? prevFrameAt : now - 0.033), 0.001, 0.2);
   view.lastFrameAt = now;
   view.hasData = true;
 
-  // 频谱：norm(0..1, -72 地板) → dB，快攻慢放
+  // 频谱目标：norm(0..1, -72 地板) → dB
   const bins = frame.spectrum;
-  const kUp = Math.min(1, dt * 24);
-  const kDown = Math.min(1, dt * 7);
-  for (let i = 0; i < view.spectrumDb.length; i += 1) {
+  for (let i = 0; i < view.targetSpectrumDb.length; i += 1) {
     const norm = clamp(bins.length > i ? bins[i] : 0, 0, 1);
-    const target = SPECTRUM_DB_FLOOR + norm * -SPECTRUM_DB_FLOOR;
-    const k = target > view.spectrumDb[i] ? kUp : kDown;
-    view.spectrumDb[i] += (target - view.spectrumDb[i]) * k;
+    view.targetSpectrumDb[i] = SPECTRUM_DB_FLOOR + norm * -SPECTRUM_DB_FLOOR;
   }
 
-  // 电平：RMS 平滑；峰值直接置位（保持逻辑在 step 里）；VU 表针 300ms 积分
-  const kVu = 1 - Math.exp(-dt / VU_TAU_SEC);
-  const ingestChannel = (
+  // 电平目标：峰值保持与削波立即捕获（避免高频瞬态在帧间平滑里丢失）
+  const ingestChannelTarget = (
     channel: ChannelLevelView,
+    target: { rmsDb: number; peakDb: number },
     peakLinear: number,
     rmsLinear: number
   ) => {
-    const rmsDb = clamp(linearToDb(rmsLinear), LEVEL_DB_FLOOR, 0);
-    const peakDb = clamp(linearToDb(peakLinear), LEVEL_DB_FLOOR, 0);
-    const kRms = Math.min(1, dt * (rmsDb > channel.rmsDb ? 9 : 2.6));
-    channel.rmsDb += (rmsDb - channel.rmsDb) * kRms;
-    channel.vuDb += (rmsDb - channel.vuDb) * kVu;
-    channel.peakDb = Math.max(peakDb, channel.peakDb - dt * 60);
-    if (channel.peakDb > channel.holdDb) {
-      channel.holdDb = channel.peakDb;
+    target.rmsDb = clamp(linearToDb(rmsLinear), LEVEL_DB_FLOOR, 0);
+    target.peakDb = clamp(linearToDb(peakLinear), LEVEL_DB_FLOOR, 0);
+    if (target.peakDb > channel.holdDb) {
+      channel.holdDb = target.peakDb;
       channel.holdAt = now;
     }
   };
-  ingestChannel(view.levels.l, frame.peakLeft, frame.rmsLeft);
-  ingestChannel(view.levels.r, frame.peakRight, frame.rmsRight);
+  ingestChannelTarget(view.levels.l, view.targetLevels.l, frame.peakLeft, frame.rmsLeft);
+  ingestChannelTarget(view.levels.r, view.targetLevels.r, frame.peakRight, frame.rmsRight);
   const framePeakDb = Math.max(
     linearToDb(frame.peakLeft),
     linearToDb(frame.peakRight)
@@ -142,14 +188,9 @@ export function applyAnalysisFrame(
     view.levels.clipAt = now;
   }
 
-  // 响度：M/S 轻平滑消除 10Hz 台阶，其余直读
-  const glide = (current: number | null, target: number | null) => {
-    if (target === null) return current;
-    if (current === null) return target;
-    return current + (target - current) * Math.min(1, dt * 8);
-  };
-  view.loud.m = glide(view.loud.m, frame.momentaryLufs);
-  view.loud.s = glide(view.loud.s, frame.shortTermLufs);
+  // 响度：M/S 进平滑目标，其余直读
+  if (frame.momentaryLufs !== null) view.targetLoud.m = frame.momentaryLufs;
+  if (frame.shortTermLufs !== null) view.targetLoud.s = frame.shortTermLufs;
   view.loud.i = frame.integratedLufs ?? view.loud.i;
   view.loud.lra = frame.loudnessRangeLu ?? view.loud.lra;
   view.loud.tp = frame.truePeakDb ?? view.loud.tp;
@@ -165,7 +206,14 @@ export function applyAnalysisFrame(
         : Float32Array.from(frame.scatter);
     view.stereo.count = frame.scatter.length / 2;
   }
-  view.stereo.corr += (frame.correlation - view.stereo.corr) * Math.min(1, dt * 6);
+  view.targetCorr = frame.correlation;
+
+  // 若调用方未在帧间运行 stepAnalysisView（如纯弹道单测），直接按帧间 dt 步进；
+  // 运行了 rAF 渲染循环时，由 stepAnalysisView 在每次显示刷新中顺滑插值。
+  if (!view.steppedSinceFrame) {
+    advanceBallistics(view, dt);
+  }
+  view.steppedSinceFrame = false;
 
   // 示波器：交错 i16 拆 L/R（-1..1）
   const waveform = frame.waveform;
@@ -185,11 +233,17 @@ export function applyAnalysisFrame(
   }
 }
 
-/** 每帧步进：峰值保持、CLIP 超时、瀑布走纸、断流衰减（rAF 节奏调用） */
+/** 每帧步进：rAF 节奏实时插值、峰值保持、CLIP 超时、瀑布走纸、断流衰减 */
 export function stepAnalysisView(view: AnalysisView, now: number) {
   const dt = clamp(now - (view.lastStepAt > 0 ? view.lastStepAt : now - 0.016), 0.001, 0.2);
   view.lastStepAt = now;
+  view.steppedSinceFrame = true;
   if (!view.hasData) return;
+
+  const stale = now - view.lastFrameAt > STALE_AFTER_SEC;
+  if (!stale) {
+    advanceBallistics(view, dt);
+  }
 
   // 频谱峰值保持
   for (let i = 0; i < view.peakHoldDb.length; i += 1) {
@@ -213,17 +267,23 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
   }
 
   // 断流（暂停/停止）：优雅衰减，瀑布继续走纸展示静音尾迹
-  if (now - view.lastFrameAt > STALE_AFTER_SEC) {
+  if (stale) {
     const kDecay = Math.min(1, dt * 3);
     for (let i = 0; i < view.spectrumDb.length; i += 1) {
       view.spectrumDb[i] += (SPECTRUM_DB_FLOOR - view.spectrumDb[i]) * kDecay;
+      view.targetSpectrumDb[i] = SPECTRUM_DB_FLOOR;
     }
     for (const channel of [view.levels.l, view.levels.r]) {
       channel.rmsDb += (LEVEL_DB_FLOOR - channel.rmsDb) * kDecay;
       channel.peakDb += (LEVEL_DB_FLOOR - channel.peakDb) * kDecay;
       channel.vuDb += (LEVEL_DB_FLOOR - channel.vuDb) * kDecay;
     }
+    view.targetLevels.l.rmsDb = LEVEL_DB_FLOOR;
+    view.targetLevels.l.peakDb = LEVEL_DB_FLOOR;
+    view.targetLevels.r.rmsDb = LEVEL_DB_FLOOR;
+    view.targetLevels.r.peakDb = LEVEL_DB_FLOOR;
     view.stereo.corr *= 1 - Math.min(1, dt * 1.5);
+    view.targetCorr = 0;
     // 声场散点云一并塌缩淡出（此前遗漏，暂停后散点定格高亮与“断流后所有量
     // 优雅衰减”矛盾）。余晖 trail 按引用变化推进，这里替换新数组让定格的旧
     // 余晖帧随之滚动挤出；收缩到不可见后置空停止分配。

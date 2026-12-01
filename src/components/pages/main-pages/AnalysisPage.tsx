@@ -49,10 +49,10 @@ import { usePlayerStore } from "@/store/player";
 import { useImmersiveStore } from "@/store/immersive";
 import { AnalysisLayoutEditor } from "./AnalysisLayoutEditor";
 
-const POLL_INTERVAL_MS = 33; // ~30fps 数据泵
-/** 渲染节流：播放时 ~30fps，待机衰减时 ~14fps，都低于 rAF 的 60fps */
-const DRAW_INTERVAL_ACTIVE = 1 / 32;
-const DRAW_INTERVAL_STANDBY = 1 / 14;
+const POLL_INTERVAL_MS = 16; // ~60fps 数据泵
+/** 渲染节流：播放时跟随显示器原生 rAF（60/144Hz 零拍频），待机衰减时 ~30fps */
+const DRAW_INTERVAL_ACTIVE = 0;
+const DRAW_INTERVAL_STANDBY = 1 / 30;
 
 const fmt1 = (value: number | null) => (value === null ? "--.-" : value.toFixed(1));
 

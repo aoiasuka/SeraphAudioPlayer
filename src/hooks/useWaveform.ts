@@ -139,6 +139,43 @@ export function useWaveform(
       const fadeStart = ratio - 0.014;
       const fadeEnd = ratio + 0.038;
 
+      if (!hasDuration) {
+        context.fillStyle = `rgba(${CYAN_RGB}, 0.13)`;
+      } else {
+        const colorAt = (barRatio: number) => {
+          if (barRatio <= fadeStart) {
+            return `rgba(${CYAN_RGB}, ${(0.68 + barRatio * 0.22).toFixed(3)})`;
+          }
+          if (barRatio >= fadeEnd) {
+            return `rgba(${SLATE_RGB}, 0.18)`;
+          }
+          const fade = (barRatio - fadeStart) / (fadeEnd - fadeStart);
+          const [r, g, b] = mixColor(CYAN, SLATE, fade);
+          const alpha = 0.66 + (0.18 - 0.66) * fade;
+          return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+        };
+        const gradient = context.createLinearGradient(0, 0, cssWidth, 0);
+        gradient.addColorStop(0, colorAt(0));
+        if (fadeStart > 0 && fadeStart < 1) gradient.addColorStop(fadeStart, colorAt(fadeStart));
+        if (fadeEnd > 0 && fadeEnd < 1) gradient.addColorStop(fadeEnd, colorAt(fadeEnd));
+        gradient.addColorStop(1, colorAt(1));
+        context.fillStyle = gradient;
+      }
+
+      const radius = 2;
+      const w = Math.max(2, barWidth - 3);
+      const ctxWithRound = context as CanvasRenderingContext2D & {
+        roundRect?: (
+          x: number,
+          y: number,
+          w: number,
+          h: number,
+          r: number
+        ) => void;
+      };
+      const hasRoundRect = typeof ctxWithRound.roundRect === "function";
+
+      context.beginPath();
       for (let i = 0; i < BAR_COUNT; i++) {
         const harmonic = latestIsPlaying && !reducedMotionRef.current
           ? Math.sin(time * 0.006 - i * 0.18) * 0.06
@@ -149,42 +186,14 @@ export function useWaveform(
 
         const x = i * barWidth;
         const y = (cssHeight - barH) / 2;
-        const barRatio = i / BAR_COUNT;
-
-        if (!hasDuration) {
-          const shimmer = 0.12 + Math.sin(i * 0.34) * 0.04;
-          context.fillStyle = `rgba(${CYAN_RGB}, ${shimmer})`;
-        } else if (barRatio <= fadeStart) {
-          context.fillStyle = `rgba(${CYAN_RGB}, ${0.68 + barRatio * 0.22})`;
-        } else if (barRatio >= fadeEnd) {
-          context.fillStyle = `rgba(${SLATE_RGB}, 0.18)`;
-        } else {
-          const fade = (barRatio - fadeStart) / (fadeEnd - fadeStart);
-          const [r, g, b] = mixColor(CYAN, SLATE, fade);
-          const alpha = 0.66 + (0.18 - 0.66) * fade;
-          context.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
-        }
-
-        const r = 2;
-        const w = Math.max(2, barWidth - 3);
         const xx = x + 1.5;
-        context.beginPath();
-        const ctxWithRound = context as CanvasRenderingContext2D & {
-          roundRect?: (
-            x: number,
-            y: number,
-            w: number,
-            h: number,
-            r: number
-          ) => void;
-        };
-        if (typeof ctxWithRound.roundRect === "function") {
-          ctxWithRound.roundRect(xx, y, w, barH, r);
+        if (hasRoundRect) {
+          ctxWithRound.roundRect!(xx, y, w, barH, radius);
         } else {
           context.rect(xx, y, w, barH);
         }
-        context.fill();
       }
+      context.fill();
 
       if (playbackRef.current.isPlaying && !reducedMotionRef.current) {
         raf = requestAnimationFrame(draw);

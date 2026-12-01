@@ -140,9 +140,11 @@ describe("沉浸分析的真实数据与生命周期", () => {
     expect(bridge.invoke.mock.calls.at(-1)?.[1].request.sessionId).toBe(backgroundSession);
   });
 
-  it("声场每帧固定要 1440 个点，画布像素比是设备像素比的整数倍", async () => {
-    // jsdom 没有布局也没有 canvas：给容器一个尺寸、给一个只记录矩形的 2D 上下文
+  it("声场每帧固定要 1440 个点，画布像素比是设备像素比的整数倍，并启用离屏图层与局部游标重绘", async () => {
+    // jsdom 没有布局也没有 canvas：记录 fillRect 与 drawImage 来验证离屏缓存和局部重绘
     const rects: Array<{ canvas: HTMLCanvasElement | null; w: number; h: number }> = [];
+    const draws: Array<{ target: HTMLCanvasElement; source: unknown }> = [];
+    const clears: HTMLCanvasElement[] = [];
     const contexts = new WeakMap<HTMLCanvasElement, unknown>();
     const contextFor = (canvas: HTMLCanvasElement) => {
       let scale = 1;
@@ -151,6 +153,8 @@ describe("沉浸分析的真实数据与生命周期", () => {
           key === "setTransform" ? (a: number) => { scale = a; }
             : key === "getTransform" ? () => ({ a: scale, d: scale })
             : key === "fillRect" ? (_x: number, _y: number, w: number, h: number) => { rects.push({ canvas, w, h }); }
+            : key === "drawImage" ? (source: unknown) => { draws.push({ target: canvas, source }); }
+            : key === "clearRect" ? () => { clears.push(canvas); }
             : key === "measureText" ? () => ({ width: 10 })
             : typeof key === "string" && key.startsWith("create") ? () => ({ addColorStop() {} })
             : () => undefined,
@@ -175,17 +179,34 @@ describe("沉浸分析的真实数据与生命周期", () => {
     expect(requested.length).toBeGreaterThan(2);
     expect(new Set(requested)).toEqual(new Set([1440]));
 
-    // 像素比 3（= 1.5 × 2）：缩到 150% 显示是整数比。此前是 2，每个点落在 1.5 个设备像素上
+    // 像素比 3（= 1.5 × 2）：缩到 150% 显示是整数比
     const field = screen.getByRole("img", { name: "左右声道矢量图" }) as HTMLCanvasElement;
+    const spectrum = screen.getByRole("img", { name: /频谱，可用/ }) as HTMLCanvasElement;
     expect(field.width).toBe(238 * 3);
     expect(field.height).toBe(238 * 3);
-    // 每个点 4 个画布像素见方 = 2 个设备像素
-    const points = rects.filter((rect) => rect.canvas === field);
-    expect(points.length).toBeGreaterThan(0);
-    for (const point of points) {
+
+    // 声场散点先绘入离屏帧缓存再合成到 field 上；每个点 4 个画布像素见方 = 2 个设备像素
+    const fieldSources = new Set(draws.filter((d) => d.target === field).map((d) => d.source));
+    expect(fieldSources.size).toBeGreaterThan(1);
+    const scatterPoints = rects.filter((rect) => rect.canvas !== null && fieldSources.has(rect.canvas));
+    expect(scatterPoints.length).toBeGreaterThan(0);
+    for (const point of scatterPoints) {
       expect(point.w * 3).toBeCloseTo(4, 6);
       expect(point.h * 3).toBeCloseTo(4, 6);
     }
+
+    // 冻结后移动频谱游标只重绘频谱画布，不连带重绘声场与电平
+    fireEvent.click(screen.getByRole("button", { name: "冻结画面" }));
+    await advance(50);
+    const levels = Array.from(document.querySelectorAll("canvas")).find((c) => c !== field && c !== spectrum && !fieldSources.has(c)) as HTMLCanvasElement | undefined;
+    const fieldClearsBeforeCursor = clears.filter((c) => c === field).length;
+    const levelsClearsBeforeCursor = levels ? clears.filter((c) => c === levels).length : 0;
+    const spectrumClearsBeforeCursor = clears.filter((c) => c === spectrum).length;
+    fireEvent.keyDown(spectrum, { key: "ArrowRight" });
+    await advance(25);
+    expect(clears.filter((c) => c === spectrum).length).toBeGreaterThan(spectrumClearsBeforeCursor);
+    expect(clears.filter((c) => c === field).length).toBe(fieldClearsBeforeCursor);
+    if (levels) expect(clears.filter((c) => c === levels).length).toBe(levelsClearsBeforeCursor);
   });
 
   it("纯浏览器不伪造分析数据，冻结和键盘游标仍可使用", async () => {

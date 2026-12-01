@@ -54,3 +54,111 @@ export function fieldPixelRatio(devicePixelRatio: number): number {
   const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   return dpr * Math.ceil(2 / dpr);
 }
+
+export type FieldQualityTier = "high" | "balanced" | "eco";
+
+export interface FieldQualityProfile {
+  tier: FieldQualityTier;
+  maxPoints: number;
+  trailFrames: number;
+  /** 动态散点层像素比上限；null 表示沿用 `fieldPixelRatio(dpr)`。 */
+  maxPixelRatio: number | null;
+}
+
+export const FIELD_QUALITY_PROFILES: Record<FieldQualityTier, FieldQualityProfile> = {
+  high: {
+    tier: "high",
+    maxPoints: IMMERSIVE_FIELD_POINTS,
+    trailFrames: IMMERSIVE_FIELD_TRAIL_ALPHA.length,
+    maxPixelRatio: null,
+  },
+  balanced: {
+    tier: "balanced",
+    maxPoints: PAGE_FIELD_POINTS,
+    trailFrames: 6,
+    maxPixelRatio: 2,
+  },
+  eco: {
+    tier: "eco",
+    maxPoints: 480,
+    trailFrames: 4,
+    maxPixelRatio: 1.5,
+  },
+};
+
+const TIER_ORDER: readonly FieldQualityTier[] = ["high", "balanced", "eco"];
+
+export function resolveDynamicFieldPixelRatio(
+  devicePixelRatio: number,
+  maxPixelRatio: number | null
+): number {
+  const base = fieldPixelRatio(devicePixelRatio);
+  if (maxPixelRatio === null || !Number.isFinite(maxPixelRatio) || maxPixelRatio <= 0) {
+    return base;
+  }
+  return Math.min(base, maxPixelRatio);
+}
+
+export interface AdaptiveFieldQualityOptions {
+  /** 单帧绘制超过该耗时（ms）记为慢帧。 */
+  slowDrawMs?: number;
+  /** 连续多少次慢帧或显著丢帧后降档。 */
+  downgradeAfterSlowFrames?: number;
+  /** 连续多少次流畅帧后尝试升档。 */
+  upgradeAfterSmoothFrames?: number;
+  /** 升档最小冷却时长（ms），避免临界设备反复抖动。 */
+  upgradeCooldownMs?: number;
+}
+
+/**
+ * 声场自适应画质控制器：优先保障 30 FPS 流畅度与交互跟手，
+ * 在持续慢帧/丢帧时降档，持续稳定一段时间后逐级回升。
+ */
+export function createAdaptiveFieldQuality(options: AdaptiveFieldQualityOptions = {}) {
+  const slowDrawMs = options.slowDrawMs ?? 16;
+  const downgradeAfter = options.downgradeAfterSlowFrames ?? 4;
+  const upgradeAfter = options.upgradeAfterSmoothFrames ?? 150;
+  const upgradeCooldownMs = options.upgradeCooldownMs ?? 5000;
+
+  let tierIndex = 0;
+  let slowStreak = 0;
+  let smoothStreak = 0;
+  let lastTierChangeAt = -Infinity;
+
+  return {
+    current(): FieldQualityProfile {
+      return FIELD_QUALITY_PROFILES[TIER_ORDER[tierIndex]];
+    },
+    reset() {
+      slowStreak = 0;
+      smoothStreak = 0;
+    },
+    record(sample: { drawMs: number; frameGapMs: number; targetIntervalMs: number; nowMs: number }): FieldQualityProfile {
+      const { drawMs, frameGapMs, targetIntervalMs, nowMs } = sample;
+      const dropped = frameGapMs > targetIntervalMs * 1.65;
+      const slow = drawMs > slowDrawMs || (dropped && drawMs > 8);
+      if (slow) {
+        slowStreak += 1;
+        smoothStreak = 0;
+        if (slowStreak >= downgradeAfter && tierIndex < TIER_ORDER.length - 1) {
+          tierIndex += 1;
+          slowStreak = 0;
+          lastTierChangeAt = nowMs;
+        }
+      } else {
+        slowStreak = 0;
+        if (tierIndex > 0 && drawMs < slowDrawMs * 0.5 && !dropped) {
+          smoothStreak += 1;
+          if (smoothStreak >= upgradeAfter && nowMs - lastTierChangeAt >= upgradeCooldownMs) {
+            tierIndex -= 1;
+            smoothStreak = 0;
+            lastTierChangeAt = nowMs;
+          }
+        } else {
+          smoothStreak = 0;
+        }
+      }
+      return FIELD_QUALITY_PROFILES[TIER_ORDER[tierIndex]];
+    },
+  };
+}

@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  FIELD_QUALITY_PROFILES,
   IMMERSIVE_FIELD_POINTS,
   IMMERSIVE_FIELD_TRAIL_ALPHA,
   PAGE_FIELD_POINTS,
+  createAdaptiveFieldQuality,
   fieldPixelRatio,
   immersiveFieldPointSize,
   pageFieldPointSize,
+  resolveDynamicFieldPixelRatio,
 } from "./fieldDensity";
 
 describe("声场散点密度", () => {
@@ -66,5 +69,47 @@ describe("声场散点密度", () => {
     expect(devicePixels).toBe(2);
     // 旧规则：像素比 2、点径 1.1 → 2 个画布像素 = 1.5 个设备像素
     expect(Math.round(2 * 1.1) / (2 / dpr)).toBe(1.5);
+  });
+
+  it("自适应画质档位：动态层限制像素比，连续慢帧降档并在稳定后逐级回升", () => {
+    expect(resolveDynamicFieldPixelRatio(1.5, FIELD_QUALITY_PROFILES.high.maxPixelRatio)).toBe(3);
+    expect(resolveDynamicFieldPixelRatio(1.5, FIELD_QUALITY_PROFILES.balanced.maxPixelRatio)).toBe(2);
+    expect(resolveDynamicFieldPixelRatio(1.5, FIELD_QUALITY_PROFILES.eco.maxPixelRatio)).toBe(1.5);
+
+    const controller = createAdaptiveFieldQuality({
+      slowDrawMs: 16,
+      downgradeAfterSlowFrames: 3,
+      upgradeAfterSmoothFrames: 5,
+      upgradeCooldownMs: 1000,
+    });
+    expect(controller.current().tier).toBe("high");
+
+    // 连续 3 个慢帧降到 balanced
+    for (let i = 0; i < 3; i += 1) {
+      controller.record({ drawMs: 20, frameGapMs: 33, targetIntervalMs: 33, nowMs: i * 33 });
+    }
+    expect(controller.current().tier).toBe("balanced");
+
+    // 再连续 3 个慢帧降到 eco
+    for (let i = 0; i < 3; i += 1) {
+      controller.record({ drawMs: 22, frameGapMs: 33, targetIntervalMs: 33, nowMs: 200 + i * 33 });
+    }
+    expect(controller.current().tier).toBe("eco");
+
+    // 冷却期未过之前不升档；冷却期过后连续流畅帧逐级升回 balanced -> high
+    for (let i = 0; i < 5; i += 1) {
+      controller.record({ drawMs: 4, frameGapMs: 33, targetIntervalMs: 33, nowMs: 500 + i * 33 });
+    }
+    expect(controller.current().tier).toBe("eco");
+
+    for (let i = 0; i < 5; i += 1) {
+      controller.record({ drawMs: 4, frameGapMs: 33, targetIntervalMs: 33, nowMs: 1500 + i * 33 });
+    }
+    expect(controller.current().tier).toBe("balanced");
+
+    for (let i = 0; i < 5; i += 1) {
+      controller.record({ drawMs: 4, frameGapMs: 33, targetIntervalMs: 33, nowMs: 3000 + i * 33 });
+    }
+    expect(controller.current().tier).toBe("high");
   });
 });

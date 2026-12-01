@@ -15,15 +15,18 @@ import { useEffect, useRef, useState } from "react";
  * 高亮停在上限处等下一个事件，而不是一直往前走、与实际声音脱节。
  */
 export const SMOOTH_TIME_MAX_EXTRAPOLATION_MS = 500;
+const SMOOTH_TIME_INTERVAL_MS = 33;
 
 export function useSmoothTime(currentMs: number, playing: boolean, enabled = true) {
   const [smooth, setSmooth] = useState(currentMs);
-  const anchor = useRef({ time: currentMs, at: 0 });
+  const anchor = useRef({ time: currentMs, at: 0, lastEmitAt: 0 });
 
   useEffect(() => {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     anchor.current = {
       time: currentMs,
-      at: typeof performance !== "undefined" ? performance.now() : Date.now(),
+      at: now,
+      lastEmitAt: now,
     };
     setSmooth(currentMs);
   }, [currentMs]);
@@ -33,8 +36,11 @@ export function useSmoothTime(currentMs: number, playing: boolean, enabled = tru
     let frame = 0;
     const step = () => {
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      const elapsed = Math.min(Math.max(0, now - anchor.current.at), SMOOTH_TIME_MAX_EXTRAPOLATION_MS);
-      setSmooth(anchor.current.time + elapsed);
+      if (now - anchor.current.lastEmitAt >= SMOOTH_TIME_INTERVAL_MS) {
+        anchor.current.lastEmitAt = now;
+        const elapsed = Math.min(Math.max(0, now - anchor.current.at), SMOOTH_TIME_MAX_EXTRAPOLATION_MS);
+        setSmooth(anchor.current.time + elapsed);
+      }
       frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);

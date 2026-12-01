@@ -217,4 +217,22 @@ describe("analysis view v0.4.8 additions", () => {
     }
     expect(Math.abs(view.wave.l[0])).toBeLessThan(0.05);
   });
+
+  it("rAF 步进在两次 IPC 帧之间按 144Hz 细粒度平滑逼近目标", () => {
+    const view = createAnalysisView();
+    applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(0), rmsLeft: 0 }), 1);
+    stepAnalysisView(view, 1.007);
+    applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(1), rmsLeft: 0.5 }), 1.016);
+
+    const before = view.spectrumDb[0];
+    const rmsBefore = view.levels.l.rmsDb;
+    stepAnalysisView(view, 1.023); // +7ms (144Hz 一帧)
+    const mid = view.spectrumDb[0];
+    const rmsMid = view.levels.l.rmsDb;
+    stepAnalysisView(view, 1.030); // 再 +7ms
+    expect(mid).toBeGreaterThan(before);
+    expect(view.spectrumDb[0]).toBeGreaterThan(mid);
+    expect(rmsMid).toBeGreaterThan(rmsBefore);
+    expect(view.levels.l.rmsDb).toBeGreaterThan(rmsMid);
+  });
 });

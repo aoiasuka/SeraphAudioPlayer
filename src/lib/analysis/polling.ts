@@ -47,7 +47,7 @@ export function pollVisualizer(
   let lastSequence = -1;
   let failureLogged = false;
   return visualizerPoller.start({
-    intervalMs: 33,
+    intervalMs: 16,
     read: async (generation) => {
       const requestId = `${sessionId}:${generation}`;
       const raw = await invoke<unknown>(command, {

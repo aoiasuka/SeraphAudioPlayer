@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const DEMAND_LEASE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -350,7 +350,7 @@ fn run_worker(shared: Arc<Shared>, tap: Arc<SpectrumTap>) {
     let mut samples = Vec::with_capacity(64 * 1024);
     let mut previous: Option<Subscription> = None;
     let mut last_reset = 0;
-    let mut last_frame = Instant::now() - FRAME_INTERVAL;
+    let mut next_frame = Instant::now();
     let mut sequence = 0;
     let mut idle = true;
     loop {
@@ -362,7 +362,8 @@ fn run_worker(shared: Arc<Shared>, tap: Arc<SpectrumTap>) {
                 }
                 if let Some(subscription) = &control.subscription {
                     if subscription.renewed_at.elapsed() < DEMAND_LEASE {
-                        let remaining = FRAME_INTERVAL.saturating_sub(last_frame.elapsed());
+                        let now = Instant::now();
+                        let remaining = next_frame.saturating_duration_since(now);
                         if remaining.is_zero() {
                             break (subscription.clone(), control.reset);
                         }
@@ -372,6 +373,7 @@ fn run_worker(shared: Arc<Shared>, tap: Arc<SpectrumTap>) {
                 }
                 idle = true;
                 shared.wake.wait(&mut control);
+                next_frame = Instant::now();
             }
         };
         let changed = previous
@@ -400,7 +402,7 @@ fn run_worker(shared: Arc<Shared>, tap: Arc<SpectrumTap>) {
         last_reset = reset;
         sequence += 1;
         let result = current.compute(&samples, &subscription, sequence);
-        last_frame = Instant::now();
+        next_frame = (next_frame + FRAME_INTERVAL).max(Instant::now());
         previous = Some(subscription.clone());
         let mut control = shared.control.lock();
         // IPC 在计算期间可能切换需求/曲目；旧结果绝不发布到新请求。

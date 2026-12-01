@@ -96,6 +96,18 @@ export interface AnalysisView {
   historyHead: number;
   /** 瀑布推进计数（每写一行 +1），离屏缓存据此判断是否需要重绘 */
   historyVersion: number;
+  /** 帧间插值目标（IPC 到达时刷新，rAF 每帧按时间常数逼近） */
+  targetSpectrumDb: Float32Array;
+  targetLevels: {
+    l: { rmsDb: number; peakDb: number };
+    r: { rmsDb: number; peakDb: number };
+  };
+  targetCorr: number;
+  targetLoud: {
+    m: number | null;
+    s: number | null;
+  };
+  steppedSinceFrame: boolean;
   /** 内部时间戳（秒） */
   lastFrameAt: number;
   lastStepAt: number;
