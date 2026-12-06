@@ -1,8 +1,10 @@
 import { clamp, LEVEL_DB_FLOOR, SPECTRUM_DB_FLOOR, type AnalysisView } from "@/lib/analysis/types";
-import { IMMERSIVE_FIELD_TRAIL_ALPHA, immersiveFieldPointSize } from "@/lib/analysis/fieldDensity";
+import { FIELD_TRAIL_DECAY_MS, IMMERSIVE_FIELD_TRAIL_ALPHA, immersiveFieldPointSize } from "@/lib/analysis/fieldDensity";
 import {
   createScatterFrameCache,
+  configureScatterFrameCache,
   ensureStaticLayer,
+  getOrRenderScatterHistory,
   getOrRenderScatterSlot,
   type ScatterFrameCache,
   type ScatterTrailSample,
@@ -13,9 +15,10 @@ import { formatFreq, type ArchiveColors, type SpectrumGeometry } from "@/lib/ana
 const FONT = '10px "Courier Prime", "Courier New", monospace';
 const FIELD_TRAIL_ALPHA = IMMERSIVE_FIELD_TRAIL_ALPHA;
 export const IMMERSIVE_FIELD_TRAIL_FRAMES = FIELD_TRAIL_ALPHA.length;
-const FIELD_TRAIL_POOL_SIZE = IMMERSIVE_FIELD_TRAIL_FRAMES * 2;
-const TRAIL_DECAY_BASE = 0.8;
-const TRAIL_FRAME_INTERVAL_MS = 1000 / 30;
+export const IMMERSIVE_FIELD_TRAIL_POOL_SIZE = Math.ceil((1000 / 3) / 16) + 2;
+const FIELD_TRAIL_POOL_SIZE = IMMERSIVE_FIELD_TRAIL_POOL_SIZE;
+const TRAIL_DECAY_BASE = Math.exp(-1 / FIELD_TRAIL_DECAY_MS);
+const TRAIL_FRAME_INTERVAL_MS = 1;
 const TRAIL_MIN_ALPHA = 0.015;
 
 export type { StaticLayerCache };
@@ -28,6 +31,9 @@ export interface ImmersiveFieldDrawOptions {
   trailFrames?: number;
   dynamicPixelRatio?: number;
   nowMs?: number;
+  trailMs?: number;
+  /** 静态边框由独立显示画布承载，动态层只合成散点。 */
+  background?: boolean;
 }
 
 export function createImmersiveFieldCache(): ImmersiveFieldCache {
@@ -65,6 +71,12 @@ function drawImmersiveFieldStatic(
   ctx.textAlign = "center";
   ctx.fillText("+L", cx - size / 2 - 14, cy - size / 2 - 8);
   ctx.fillText("+R", cx + size / 2 + 14, cy - size / 2 - 8);
+}
+
+/** 独立静态显示层：只在尺寸、DPI 或主题变化时绘制。 */
+export function drawImmersiveFieldBackground(ctx: CanvasRenderingContext2D, w: number, h: number, colors: ArchiveColors) {
+  ctx.clearRect(0, 0, w, h);
+  drawImmersiveFieldStatic(ctx, w / 2, h / 2, Math.max(10, Math.min(w, h) / 2 - 10), colors);
 }
 
 function drawScatterPoints(
@@ -127,10 +139,15 @@ export function drawImmersiveField(
   const scaleX = transform.a || 1, scaleY = transform.d || 1;
   const cache = options.cache;
   const maxPoints = options.maxPoints ?? Number.MAX_SAFE_INTEGER;
-  const maxTrailFrames = Math.min(FIELD_TRAIL_POOL_SIZE, Math.max(1, options.trailFrames ?? FIELD_TRAIL_ALPHA.length));
+  const dynRatio = options.dynamicPixelRatio && options.dynamicPixelRatio > 0
+    ? options.dynamicPixelRatio : Math.min(scaleX, scaleY);
+  const dynScaleX = Math.min(scaleX, dynRatio);
+  const dynScaleY = Math.min(scaleY, dynRatio);
+  if (cache) configureScatterFrameCache(cache, w, h, dynScaleX, dynScaleY);
+  const maxTrailFrames = Math.min(cache?.maxSlots ?? FIELD_TRAIL_POOL_SIZE, Math.max(1, options.trailFrames ?? FIELD_TRAIL_ALPHA.length));
   const nowMs = options.nowMs;
 
-  if (cache) {
+  if (options.background !== false && cache) {
     const bgKey = `${w.toFixed(2)}x${h.toFixed(2)}|${scaleX.toFixed(4)}x${scaleY.toFixed(4)}|${colors.line}|${colors.ink}`;
     const bgLayer = ensureStaticLayer(cache.bg, w, h, scaleX, scaleY, bgKey, (offCtx) => {
       drawImmersiveFieldStatic(offCtx, cx, cy, size, colors);
@@ -141,19 +158,82 @@ export function drawImmersiveField(
     } else {
       drawImmersiveFieldStatic(ctx, cx, cy, size, colors);
     }
-  } else {
+  } else if (options.background !== false) {
     drawImmersiveFieldStatic(ctx, cx, cy, size, colors);
   }
 
-  const start = Math.max(0, trail.length - maxTrailFrames);
+  let start = Math.max(0, trail.length - maxTrailFrames);
+  if (nowMs !== undefined && options.trailMs !== undefined) {
+    while (start < trail.length) {
+      const entry = trail[start];
+      if (entry instanceof Float32Array || nowMs - entry.capturedAtMs <= options.trailMs) break;
+      start++;
+    }
+  }
   const visibleCount = trail.length - start;
   if (visibleCount <= 0) return;
 
-  const dynRatio = options.dynamicPixelRatio && options.dynamicPixelRatio > 0
-    ? options.dynamicPixelRatio
-    : Math.min(scaleX, scaleY);
-  const dynScaleX = Math.min(scaleX, dynRatio);
-  const dynScaleY = Math.min(scaleY, dynRatio);
+  const sliceEnd = trail.length;
+  const lastEntry = trail[sliceEnd - 1];
+  if (cache && nowMs !== undefined && !(lastEntry instanceof Float32Array)) {
+    const timedSlice = trail.slice(start, sliceEnd) as ScatterTrailSample[];
+    const latest = timedSlice[timedSlice.length - 1];
+    const history = timedSlice.slice(0, -1);
+    const getSlot = (sample: ScatterTrailSample) =>
+      getOrRenderScatterSlot(
+        cache,
+        sample.points,
+        w,
+        h,
+        dynScaleX,
+        dynScaleY,
+        maxPoints,
+        colors.ink,
+        (offCtx, effScaleX, effScaleY, dedup) => {
+          drawScatterPoints(offCtx, w, h, effScaleX, effScaleY, colors.ink, sample.points, maxPoints, dedup);
+        }
+      );
+
+    const deltaFrames = Math.max(0, (nowMs - latest.capturedAtMs) / TRAIL_FRAME_INTERVAL_MS);
+    const decayFactor = Math.pow(TRAIL_DECAY_BASE, deltaFrames);
+    if (decayFactor >= TRAIL_MIN_ALPHA) {
+      ctx.save();
+      if (history.length > 0) {
+        const historyCanvas = getOrRenderScatterHistory(
+          cache,
+          history,
+          latest.capturedAtMs,
+          w,
+          h,
+          dynScaleX,
+          dynScaleY,
+          maxPoints,
+          colors.ink,
+          FIELD_TRAIL_ALPHA[0],
+          TRAIL_DECAY_BASE,
+          TRAIL_FRAME_INTERVAL_MS,
+          TRAIL_MIN_ALPHA,
+          getSlot
+        );
+        if (historyCanvas) {
+          ctx.globalAlpha = decayFactor;
+          ctx.drawImage(historyCanvas, 0, 0, w, h);
+        }
+      }
+      if (latest.points.length) {
+        const latestAlpha = FIELD_TRAIL_ALPHA[0] * decayFactor;
+        if (latestAlpha >= TRAIL_MIN_ALPHA) {
+          const latestCanvas = getSlot(latest);
+          if (latestCanvas) {
+            ctx.globalAlpha = latestAlpha;
+            ctx.drawImage(latestCanvas, 0, 0, w, h);
+          }
+        }
+      }
+      ctx.restore();
+    }
+    return;
+  }
 
   ctx.save();
   for (let frame = start; frame < trail.length; frame += 1) {
@@ -272,14 +352,15 @@ export function drawImmersiveSpectrum(
   const step = (x1 - x0) / count;
   const xForBin = (index: number) => x0 + index / (count - 1) * (x1 - x0);
   if (view.hasData) {
-    ctx.save();
-    ctx.beginPath(); ctx.rect(x0, y0 - 1, x1 - x0, y1 - y0 + 2); ctx.clip();
     ctx.fillStyle = colors.brown;
     ctx.globalAlpha = 0.58;
     const barW = Math.max(1, step * 0.66);
     for (let index = 0; index < count; index += 1) {
       const y = yForDb(view.spectrumDb[index]);
-      ctx.fillRect(xForBin(index) - step * 0.33, y, barW, y1 - y);
+      const rawX = xForBin(index) - step * 0.33;
+      const bx = Math.max(x0, rawX);
+      const bw = Math.min(x1, rawX + barW) - bx;
+      if (bw > 0) ctx.fillRect(bx, y, bw, y1 - y);
     }
     ctx.globalAlpha = 1;
     ctx.strokeStyle = colors.stamp;
@@ -290,7 +371,6 @@ export function drawImmersiveSpectrum(
       if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
-    ctx.restore();
   } else {
     ctx.fillStyle = colors.ink2;
     ctx.textAlign = "center";

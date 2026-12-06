@@ -160,6 +160,81 @@ describe("analysis view ballistics (v0.4.6)", () => {
   });
 });
 
+describe("暂停后的频谱收尾", () => {
+  const settleSpectrum = (db: number) => {
+    const view = createAnalysisView();
+    const data = frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill((db - SPECTRUM_DB_FLOOR) / -SPECTRUM_DB_FLOOR) });
+    for (let i = 0; i <= 60; i++) {
+      const now = 1 + i / 60;
+      applyAnalysisFrame(view, data, now);
+      stepAnalysisView(view, now);
+    }
+    return view;
+  };
+
+  it.each([30, 60, 144])("%i FPS 下从最高位置暂停，峰值线平滑回落并在 1–2 秒内收到底", (fps) => {
+    const view = settleSpectrum(0);
+    expect(view.peakHoldDb[0]).toBeGreaterThan(-0.01);
+    let settledAt: number | null = null;
+    let previous = view.peakHoldDb[0];
+    for (let i = 1; i <= fps * 2; i++) {
+      const elapsed = i / fps;
+      stepAnalysisView(view, 2 + elapsed);
+      for (let bin = 0; bin < ANALYSIS_BIN_COUNT; bin++) {
+        expect(view.peakHoldDb[bin]).toBeGreaterThanOrEqual(view.spectrumDb[bin]);
+        expect(view.peakHoldDb[bin]).toBeGreaterThanOrEqual(SPECTRUM_DB_FLOOR);
+      }
+      expect(view.peakHoldDb[0]).toBeLessThanOrEqual(previous + 0.00001);
+      previous = view.peakHoldDb[0];
+      if (elapsed > 0.4 && elapsed < 0.6) {
+        expect(previous).toBeLessThan(-5);
+        expect(previous).toBeGreaterThan(SPECTRUM_DB_FLOOR + 1);
+      }
+      if (settledAt === null && previous <= SPECTRUM_DB_FLOOR + 0.15) settledAt = elapsed;
+    }
+    expect(settledAt).toBeGreaterThan(1);
+    expect(settledAt).toBeLessThan(1.6);
+    expect(view.peakHoldDb[0]).toBe(SPECTRUM_DB_FLOOR);
+    expect(view.spectrumDb[0]).toBe(SPECTRUM_DB_FLOOR);
+  });
+
+  it("播放中的静音片段仍保持慢速峰值回落", () => {
+    const view = settleSpectrum(-12);
+    const held = view.peakHoldDb[0];
+    for (let i = 1; i <= 60; i++) {
+      const now = 2 + i / 60;
+      applyAnalysisFrame(view, frame(), now); // 持续收到真实静音帧，未发生暂停/断流
+      stepAnalysisView(view, now);
+    }
+    expect(view.peakHoldDb[0]).toBeCloseTo(held - 3.5, 3);
+    expect(view.spectrumDb[0]).toBeLessThan(-70);
+  });
+
+  it("短暂的数据间隔不会触发暂停的快速收尾", () => {
+    const view = settleSpectrum(-12);
+    const held = view.peakHoldDb[0];
+    for (let i = 1; i <= 12; i++) stepAnalysisView(view, 2 + i / 60);
+    expect(view.peakHoldDb[0]).toBeCloseTo(held, 3);
+    expect(view.spectrumDb[0]).toBeCloseTo(-12, 3);
+  });
+
+  it("暂停收尾期间恢复播放，重新跟随新频谱并退出快速回落", () => {
+    const view = settleSpectrum(0);
+    for (let i = 1; i <= 48; i++) stepAnalysisView(view, 2 + i / 60);
+    const pausedPeak = view.peakHoldDb[0];
+    applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(1) }), 2.8);
+    stepAnalysisView(view, 2.8 + 1 / 60);
+    expect(view.peakHoldDb[0]).toBeGreaterThan(pausedPeak + 5);
+    expect(view.peakHoldDb[0]).toBeGreaterThanOrEqual(view.spectrumDb[0]);
+    for (let i = 2; i <= 60; i++) {
+      const now = 2.8 + i / 60;
+      applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(1) }), now);
+      stepAnalysisView(view, now);
+    }
+    expect(view.peakHoldDb[0]).toBeGreaterThan(-0.01);
+  });
+});
+
 describe("analysis view v0.4.8 additions", () => {
   it("splits interleaved i16 waveform into L/R and derives the window length", () => {
     const view = createAnalysisView();

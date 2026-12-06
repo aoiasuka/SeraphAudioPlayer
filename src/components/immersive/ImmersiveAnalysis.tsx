@@ -39,7 +39,7 @@ export function ImmersiveAnalysis() {
       <div className="immersive-analysis-bottom">
         <section className="immersive-field" aria-label="立体声场">
           <header className="immersive-analysis-heading"><h3>立体声场</h3><span>STEREO FIELD</span></header>
-          <div className="immersive-field-body"><div className="immersive-canvas"><canvas ref={analysis.fieldRef} role="img" aria-label="左右声道矢量图" /></div><div className="immersive-correlation"><output aria-label="声道相关度" ref={analysis.correlationRef}>—</output><small>声道相关度</small></div></div>
+          <div className="immersive-field-body"><div className="immersive-canvas"><canvas ref={analysis.fieldBackgroundRef} aria-hidden="true" className="immersive-field-background" /><canvas ref={analysis.fieldRef} role="img" aria-label="左右声道矢量图" /></div><div className="immersive-correlation"><output aria-label="声道相关度" ref={analysis.correlationRef}>—</output><small>声道相关度</small></div></div>
         </section>
         <section className="immersive-levels" aria-label="声道电平">
           <header className="immersive-analysis-heading"><h3>声道电平</h3><span>RMS / PEAK · dBFS</span></header>

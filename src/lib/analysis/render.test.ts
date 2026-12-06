@@ -12,6 +12,13 @@ function canvasWithContext() {
 }
 
 describe("分析画布的像素密度", () => {
+  it("独立动态层允许低于原生 DPR，静态层仍可保留原生精度", () => {
+    vi.stubGlobal("devicePixelRatio", 3);
+    const { canvas } = canvasWithContext();
+    prepCanvas(canvas, { w: 300, h: 140 }, 1, 1.5);
+    expect(canvas.width).toBe(450);
+    expect(canvas.height).toBe(210);
+  });
   it("125% 系统缩放下，小声场仍提供至少两倍绘制精度", () => {
     vi.stubGlobal("devicePixelRatio", 1.25);
     const { canvas } = canvasWithContext();

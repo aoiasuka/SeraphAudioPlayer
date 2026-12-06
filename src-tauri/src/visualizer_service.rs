@@ -7,7 +7,10 @@ use seraph_audio::{SpectrumTap, TapMeta};
 use seraph_visualizer::{AnalysisEngine, AnalysisFeatures, SimpleVisualizer, Visualizer};
 use serde::Deserialize;
 use std::{
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -33,6 +36,8 @@ pub struct AnalysisDemand {
     /// 声场散点每帧要多少对样本。画布大时显示端会多要（480 / 960 / 1440 三档），
     /// 不给就是默认档；超出上限的值由分析引擎钳住。
     pub field_points: u16,
+    /// 可视化计算周期；输出画质变化不重置连续音频分析。
+    pub interval_ms: u16,
 }
 
 impl Default for AnalysisDemand {
@@ -44,6 +49,7 @@ impl Default for AnalysisDemand {
             field: true,
             scope: true,
             field_points: seraph_visualizer::analysis::DEFAULT_SCATTER_PAIRS as u16,
+            interval_ms: 16,
         }
     }
 }
@@ -68,6 +74,32 @@ impl AnalysisDemand {
 pub(crate) enum Demand {
     Sidebar,
     Analysis(AnalysisDemand),
+}
+
+impl Demand {
+    fn interval(self) -> Duration {
+        match self {
+            Self::Sidebar => FRAME_INTERVAL,
+            Self::Analysis(demand) => {
+                Duration::from_millis(u64::from(demand.interval_ms.clamp(16, 100)))
+            }
+        }
+    }
+
+    /// 采样点数和供帧周期只影响输出。仪表种类改变时才需要重建连续分析。
+    fn same_features(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Sidebar, Self::Sidebar) => true,
+            (Self::Analysis(a), Self::Analysis(b)) => {
+                a.spectrum == b.spectrum
+                    && a.loudness == b.loudness
+                    && a.levels == b.levels
+                    && a.field == b.field
+                    && a.scope == b.scope
+            }
+            _ => false,
+        }
+    }
 }
 
 /// 侧栏频谱的一帧。经 `visualizer_wire` 编码成二进制后出 IPC（VIZ-01）。
@@ -127,10 +159,41 @@ struct Control {
     error: Option<IpcError>,
 }
 
+struct VisualizerDiagnostics {
+    enabled: bool,
+    encode_count: AtomicU64,
+    encode_total_us: AtomicU64,
+    encode_max_us: AtomicU64,
+}
+
+impl Default for VisualizerDiagnostics {
+    fn default() -> Self {
+        Self {
+            enabled: std::env::var_os("SERAPH_ANALYSIS_DIAGNOSTICS")
+                .is_some_and(|value| value == "1"),
+            encode_count: AtomicU64::new(0),
+            encode_total_us: AtomicU64::new(0),
+            encode_max_us: AtomicU64::new(0),
+        }
+    }
+}
+
+impl VisualizerDiagnostics {
+    fn record_encode(&self, started: Option<Instant>) {
+        if let Some(started) = started {
+            let micros = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            self.encode_count.fetch_add(1, Ordering::Relaxed);
+            self.encode_total_us.fetch_add(micros, Ordering::Relaxed);
+            self.encode_max_us.fetch_max(micros, Ordering::Relaxed);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     control: Mutex<Control>,
     wake: Condvar,
+    diagnostics: VisualizerDiagnostics,
 }
 
 pub(crate) struct VisualizerService {
@@ -196,12 +259,15 @@ impl VisualizerService {
         if let Some(error) = &control.error {
             return Err(error.clone());
         }
-        Ok(control
+        let started = self.shared.diagnostics.enabled.then(Instant::now);
+        let bytes = control
             .frames
             .spectrum
             .as_ref()
             .map(encode_spectrum_frame)
-            .unwrap_or_default())
+            .unwrap_or_default();
+        self.shared.diagnostics.record_encode(started);
+        Ok(bytes)
     }
 
     /// 续租分析需求并取最新一帧的二进制编码；需求为空或还没有帧时返回空字节串。
@@ -217,12 +283,15 @@ impl VisualizerService {
         if let Some(error) = &control.error {
             return Err(error.clone());
         }
-        Ok(control
+        let started = self.shared.diagnostics.enabled.then(Instant::now);
+        let bytes = control
             .frames
             .analysis
             .as_ref()
             .map(encode_analysis_frame)
-            .unwrap_or_default())
+            .unwrap_or_default();
+        self.shared.diagnostics.record_encode(started);
+        Ok(bytes)
     }
 
     pub(crate) fn reset(&self) {
@@ -265,6 +334,29 @@ impl AnalysisHub {
             fft.reset();
         }
         self.analysis.reset_continuity();
+    }
+
+    /// 返回是否丢弃旧会话/隐藏期间积压的 PCM；同会话质量调整必须继续处理完整样本。
+    fn prepare_subscription(
+        &mut self,
+        subscription: &Subscription,
+        previous: Option<&Subscription>,
+        reset: bool,
+        idle: bool,
+    ) -> bool {
+        let session_changed =
+            previous.is_none_or(|old| old.request.session_id != subscription.request.session_id);
+        if session_changed || reset {
+            self.analysis.reset_session();
+        }
+        let restart = previous.is_none_or(|old| {
+            old.request != subscription.request || !old.demand.same_features(subscription.demand)
+        });
+        if idle || restart || reset {
+            self.reset_continuity();
+            return true;
+        }
+        false
     }
 
     fn compute(
@@ -353,6 +445,11 @@ fn run_worker(shared: Arc<Shared>, tap: Arc<SpectrumTap>) {
     let mut next_frame = Instant::now();
     let mut sequence = 0;
     let mut idle = true;
+    let mut measured_at = Instant::now();
+    let mut measured_frames = 0_u64;
+    let mut compute_total_us = 0_u64;
+    let mut compute_max_us = 0_u64;
+    let mut scheduling_max_us = 0_u64;
     loop {
         let (subscription, reset) = {
             let mut control = shared.control.lock();
@@ -376,12 +473,6 @@ fn run_worker(shared: Arc<Shared>, tap: Arc<SpectrumTap>) {
                 next_frame = Instant::now();
             }
         };
-        let changed = previous
-            .as_ref()
-            .is_none_or(|old| old.revision != subscription.revision);
-        let session_changed = previous
-            .as_ref()
-            .is_none_or(|old| old.request.session_id != subscription.request.session_id);
         samples.clear();
         let mut meta = tap.drain(&mut samples);
         meta.channels = meta.channels.max(1);
@@ -390,19 +481,47 @@ fn run_worker(shared: Arc<Shared>, tap: Arc<SpectrumTap>) {
             hub = Some(AnalysisHub::new(meta));
         }
         let current = hub.as_mut().expect("hub initialized");
-        if session_changed || reset != last_reset {
-            current.analysis.reset_session();
-        }
-        if idle || changed || reset != last_reset {
-            current.reset_continuity();
+        if current.prepare_subscription(&subscription, previous.as_ref(), reset != last_reset, idle)
+        {
             // 旧曲目、隐藏期间和上一订阅积压的数据不进入新一轮分析。
             samples.clear();
         }
         idle = false;
         last_reset = reset;
         sequence += 1;
+        let started = shared.diagnostics.enabled.then(Instant::now);
+        if let Some(started) = started {
+            scheduling_max_us = scheduling_max_us
+                .max(started.saturating_duration_since(next_frame).as_micros() as u64);
+        }
         let result = current.compute(&samples, &subscription, sequence);
-        next_frame = (next_frame + FRAME_INTERVAL).max(Instant::now());
+        if let Some(started) = started {
+            let micros = started.elapsed().as_micros() as u64;
+            compute_total_us += micros;
+            compute_max_us = compute_max_us.max(micros);
+            measured_frames += 1;
+            if measured_at.elapsed() >= Duration::from_secs(5) {
+                let encode_count = shared.diagnostics.encode_count.swap(0, Ordering::Relaxed);
+                let encode_total_us = shared
+                    .diagnostics
+                    .encode_total_us
+                    .swap(0, Ordering::Relaxed);
+                let encode_max_us = shared.diagnostics.encode_max_us.swap(0, Ordering::Relaxed);
+                tracing::info!(target: "seraph_analysis_performance",
+                    frames = measured_frames,
+                    compute_avg_us = compute_total_us / measured_frames.max(1),
+                    compute_max_us, scheduling_max_us, encode_count,
+                    encode_avg_us = encode_total_us / encode_count.max(1), encode_max_us,
+                    interval_ms = subscription.demand.interval().as_millis() as u64,
+                    "声学分析后台性能（五秒汇总）");
+                measured_at = Instant::now();
+                measured_frames = 0;
+                compute_total_us = 0;
+                compute_max_us = 0;
+                scheduling_max_us = 0;
+            }
+        }
+        next_frame = (next_frame + subscription.demand.interval()).max(Instant::now());
         previous = Some(subscription.clone());
         let mut control = shared.control.lock();
         // IPC 在计算期间可能切换需求/曲目；旧结果绝不发布到新请求。
@@ -433,6 +552,119 @@ fn run_worker(shared: Arc<Shared>, tap: Arc<SpectrumTap>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_quality_change_preserves_fft_and_loudness_continuity() {
+        let mut hub = AnalysisHub::new(TapMeta {
+            channels: 2,
+            sample_rate: 48_000,
+        });
+        let initial = Subscription {
+            request: FrameRequest {
+                session_id: "track".into(),
+                request_id: "track:1".into(),
+            },
+            demand: Demand::Analysis(AnalysisDemand {
+                field_points: 1440,
+                ..AnalysisDemand::default()
+            }),
+            renewed_at: Instant::now(),
+            revision: 1,
+        };
+        let samples: Vec<f32> = (0..48_000)
+            .flat_map(|i| {
+                let sample = (i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.3;
+                [sample, sample]
+            })
+            .collect();
+        assert!(hub.prepare_subscription(&initial, None, false, true));
+        let before = hub
+            .compute(&samples, &initial, 1)
+            .unwrap()
+            .analysis
+            .unwrap();
+        assert!(before.integrated_lufs.is_some());
+        let lower = Subscription {
+            demand: Demand::Analysis(AnalysisDemand {
+                field_points: 480,
+                interval_ms: 32,
+                ..AnalysisDemand::default()
+            }),
+            revision: 2,
+            ..initial.clone()
+        };
+        assert!(!hub.prepare_subscription(&lower, Some(&initial), false, false));
+        assert_eq!(
+            hub.analysis.snapshot().integrated_lufs,
+            before.integrated_lufs
+        );
+        let after = hub
+            .compute(&samples[..3072], &lower, 2)
+            .unwrap()
+            .analysis
+            .unwrap();
+        assert_eq!(after.spectrum.len(), 96);
+        assert!(!after.scatter.is_empty() && after.scatter.len() <= 480 * 2);
+        assert!(after.integrated_lufs.is_some());
+        assert_eq!(after.request_id, initial.request.request_id);
+        assert_eq!(after.sequence, 2);
+        let other = Subscription {
+            request: FrameRequest {
+                session_id: "other-track".into(),
+                request_id: "other-track:1".into(),
+            },
+            ..lower.clone()
+        };
+        assert!(hub.prepare_subscription(&other, Some(&lower), false, false));
+        assert!(hub.analysis.snapshot().integrated_lufs.is_none());
+    }
+
+    #[test]
+    fn feature_change_and_resume_still_reset_continuity() {
+        let mut hub = AnalysisHub::new(TapMeta {
+            channels: 2,
+            sample_rate: 48_000,
+        });
+        let previous = Subscription {
+            request: FrameRequest::default(),
+            demand: Demand::Analysis(AnalysisDemand::default()),
+            renewed_at: Instant::now(),
+            revision: 1,
+        };
+        let changed = Subscription {
+            demand: Demand::Analysis(AnalysisDemand {
+                loudness: false,
+                ..AnalysisDemand::default()
+            }),
+            revision: 2,
+            ..previous.clone()
+        };
+        assert!(hub.prepare_subscription(&changed, Some(&previous), false, false));
+        assert!(hub.prepare_subscription(&previous, Some(&previous), false, true));
+        assert!(hub.prepare_subscription(&previous, Some(&previous), true, false));
+    }
+
+    #[test]
+    fn legacy_demand_defaults_to_16ms_and_interval_is_bounded() {
+        let demand: AnalysisDemand = serde_json::from_str(r#"{"fieldPoints":960}"#).unwrap();
+        assert_eq!(demand.interval_ms, 16);
+        assert_eq!(
+            Demand::Analysis(AnalysisDemand {
+                interval_ms: 0,
+                ..demand
+            })
+            .interval(),
+            FRAME_INTERVAL
+        );
+        assert_eq!(
+            Demand::Analysis(AnalysisDemand {
+                interval_ms: u16::MAX,
+                ..demand
+            })
+            .interval(),
+            Duration::from_millis(100)
+        );
+    }
 
     #[test]
     fn sidebar_never_initializes_analysis_fft_or_loudness() {

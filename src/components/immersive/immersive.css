@@ -141,6 +141,7 @@
 .immersive-canvas { position: relative; flex: 1; min-height: 0; min-width: 0; }
 .immersive-canvas canvas { display: block; position: absolute; width: 100%; height: 100%; inset: 0; }
 .immersive-spectrum canvas { cursor: crosshair; }
+.immersive-field-background { pointer-events: none; }
 .immersive-analysis-readout { display: flex; align-items: center; justify-content: space-between; gap: 12px; font: 9px var(--tw); letter-spacing: 0.5px; min-height: 22px; }
 .immersive-analysis-readout span { color: var(--ink2); }
 .immersive-analysis-bottom { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 26px; min-height: 0; }
@@ -171,7 +172,8 @@
 .immersive-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 32px; height: 32px; color: var(--ink); }
 .immersive-skip { border: 1px solid var(--ink); }
 .immersive-play { width: 44px; height: 40px; color: var(--paper); background: var(--ink); border: 1px solid var(--ink); }
-.immersive-player .immersive-play:hover { color: var(--paper); background: var(--stamp); border-color: var(--stamp); }
+/* 覆盖通用按钮 hover 的红色文字，播放/暂停始终保持黑底浅色图标。 */
+.immersive-player .immersive-play:hover:not(:disabled) { color: var(--paper); background: var(--ink); border-color: var(--ink); }
 .immersive-track-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .immersive-volume { width: 64px; height: 4px; -webkit-appearance: none; appearance: none; border: 0; cursor: pointer; margin-right: 8px; }
 .immersive-volume::-webkit-slider-thumb { width: 10px !important; height: 10px !important; border-radius: 50% !important; }

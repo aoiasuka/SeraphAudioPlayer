@@ -64,7 +64,14 @@ export interface FieldQualityProfile {
   trailFrames: number;
   /** 动态散点层像素比上限；null 表示沿用 `fieldPixelRatio(dpr)`。 */
   maxPixelRatio: number | null;
+  /** 余晖以时间定义，与后台供帧频率无关。 */
+  trailMs: number;
+  /** 各画质档均保持约 60Hz 供帧，只调整散点与像素成本。 */
+  dataIntervalMs: number;
 }
+
+/** 等效于旧版 30Hz 下每帧乘 0.8；用毫秒保持跨刷新率一致。 */
+export const FIELD_TRAIL_DECAY_MS = -(1000 / 30) / Math.log(0.8);
 
 export const FIELD_QUALITY_PROFILES: Record<FieldQualityTier, FieldQualityProfile> = {
   high: {
@@ -72,18 +79,24 @@ export const FIELD_QUALITY_PROFILES: Record<FieldQualityTier, FieldQualityProfil
     maxPoints: IMMERSIVE_FIELD_POINTS,
     trailFrames: IMMERSIVE_FIELD_TRAIL_ALPHA.length,
     maxPixelRatio: null,
+    trailMs: 1000 / 3,
+    dataIntervalMs: 16,
   },
   balanced: {
     tier: "balanced",
     maxPoints: PAGE_FIELD_POINTS,
     trailFrames: 6,
     maxPixelRatio: 2,
+    trailMs: 200,
+    dataIntervalMs: 16,
   },
   eco: {
     tier: "eco",
     maxPoints: 480,
     trailFrames: 4,
     maxPixelRatio: 1.5,
+    trailMs: 400 / 3,
+    dataIntervalMs: 16,
   },
 };
 
@@ -102,13 +115,11 @@ export function resolveDynamicFieldPixelRatio(
 
 export interface AdaptiveFieldQualityOptions {
   mode?: FieldQualityMode;
-  /** 单帧绘制超过该耗时（ms）记为慢帧。 */
+  /** 绘制耗时绝对上限，同时还受目标周期 60% 的相对预算约束。 */
   slowDrawMs?: number;
-  /** 连续多少次慢帧或显著丢帧后降档。 */
-  downgradeAfterSlowFrames?: number;
-  /** 连续多少次流畅帧后尝试升档。 */
-  upgradeAfterSmoothFrames?: number;
-  /** 升档最小冷却时长（ms），避免临界设备反复抖动。 */
+  evaluationWindowMs?: number;
+  downgradeCooldownMs?: number;
+  upgradeStableMs?: number;
   upgradeCooldownMs?: number;
 }
 
@@ -119,15 +130,27 @@ export interface AdaptiveFieldQualityOptions {
  */
 export function createAdaptiveFieldQuality(options: AdaptiveFieldQualityOptions = {}) {
   const slowDrawMs = options.slowDrawMs ?? 16;
-  const downgradeAfter = options.downgradeAfterSlowFrames ?? 4;
-  const upgradeAfter = options.upgradeAfterSmoothFrames ?? 150;
-  const upgradeCooldownMs = options.upgradeCooldownMs ?? 5000;
+  const windowMs = options.evaluationWindowMs ?? 500;
+  const downgradeCooldownMs = options.downgradeCooldownMs ?? 500;
+  const upgradeStableMs = options.upgradeStableMs ?? 10_000;
+  const upgradeCooldownMs = options.upgradeCooldownMs ?? 10_000;
 
   let mode: FieldQualityMode = options.mode ?? "auto";
-  let tierIndex = 0;
-  let slowStreak = 0;
-  let smoothStreak = 0;
+  let tierIndex = mode === "auto" ? 0 : TIER_ORDER.indexOf(mode);
+  let windowStart: number | null = null;
+  let samples = 0;
+  let slowSamples = 0;
+  let smoothSince: number | null = null;
+  let canUpgrade = true;
+  let previousTarget = 0;
   let lastTierChangeAt = -Infinity;
+
+  const resetWindow = () => {
+    windowStart = null;
+    samples = 0;
+    slowSamples = 0;
+    canUpgrade = true;
+  };
 
   const activeProfile = (): FieldQualityProfile =>
     mode === "auto" ? FIELD_QUALITY_PROFILES[TIER_ORDER[tierIndex]] : FIELD_QUALITY_PROFILES[mode];
@@ -141,44 +164,57 @@ export function createAdaptiveFieldQuality(options: AdaptiveFieldQualityOptions 
     },
     setMode(nextMode: FieldQualityMode) {
       mode = nextMode;
-      slowStreak = 0;
-      smoothStreak = 0;
+      resetWindow();
+      smoothSince = null;
       if (nextMode !== "auto") {
         tierIndex = TIER_ORDER.indexOf(nextMode);
       }
     },
     reset() {
-      slowStreak = 0;
-      smoothStreak = 0;
+      resetWindow();
+      smoothSince = null;
+      previousTarget = 0;
     },
-    record(sample: { drawMs: number; frameGapMs: number; targetIntervalMs: number; nowMs: number }): FieldQualityProfile {
+    record(sample: { drawMs: number; frameGapMs: number; targetIntervalMs: number; upgradeTargetIntervalMs?: number; nowMs: number }): FieldQualityProfile {
       if (mode !== "auto") return activeProfile();
       const { drawMs, frameGapMs, targetIntervalMs, nowMs } = sample;
-      // 忽略切后台/休眠造成的超长间隔（>500ms），但捕获持续 GPU/合成器阻塞引起的掉帧（>48ms 或 >2x 目标周期）。
-      const gpuStalled = frameGapMs < 500 && frameGapMs > Math.max(48, targetIntervalMs * 2);
-      const dropped = frameGapMs < 500 && frameGapMs > targetIntervalMs * 1.65;
-      const slow = drawMs > slowDrawMs || gpuStalled || (dropped && drawMs > 8);
-      if (slow) {
-        slowStreak += 1;
-        smoothStreak = 0;
-        if (slowStreak >= downgradeAfter && tierIndex < TIER_ORDER.length - 1) {
-          tierIndex += 1;
-          slowStreak = 0;
+      if (!Number.isFinite(drawMs + frameGapMs + targetIntervalMs + nowMs) || targetIntervalMs <= 0 || frameGapMs >= 500) {
+        resetWindow();
+        smoothSince = null;
+        return activeProfile();
+      }
+      if (Math.abs(previousTarget - targetIntervalMs) > 0.5) {
+        resetWindow();
+        smoothSince = null;
+      }
+      previousTarget = targetIntervalMs;
+      windowStart ??= nowMs;
+      const dropped = frameGapMs > targetIntervalMs * 1.5;
+      const slow = dropped || drawMs > Math.min(slowDrawMs, targetIntervalMs * 0.6);
+      samples++;
+      if (slow) slowSamples++;
+      // 低 JS 耗时也可能出现调度/合成掉帧，不能再要求 drawMs >8 才识别。
+      const upgradeBudget = sample.upgradeTargetIntervalMs ?? targetIntervalMs;
+      canUpgrade &&= !dropped && drawMs < Math.min(slowDrawMs * 0.35, upgradeBudget * 0.35);
+      if (nowMs - windowStart < windowMs || samples < 6) return activeProfile();
+
+      if (slowSamples / samples > 0.2) {
+        smoothSince = null;
+        if (tierIndex < TIER_ORDER.length - 1 && nowMs - lastTierChangeAt >= downgradeCooldownMs) {
+          tierIndex++;
+          lastTierChangeAt = nowMs;
+        }
+      } else if (canUpgrade && tierIndex > 0) {
+        smoothSince ??= windowStart;
+        if (nowMs - smoothSince >= upgradeStableMs && nowMs - lastTierChangeAt >= upgradeCooldownMs) {
+          tierIndex--;
+          smoothSince = null;
           lastTierChangeAt = nowMs;
         }
       } else {
-        slowStreak = 0;
-        if (tierIndex > 0 && drawMs < slowDrawMs * 0.5 && !dropped) {
-          smoothStreak += 1;
-          if (smoothStreak >= upgradeAfter && nowMs - lastTierChangeAt >= upgradeCooldownMs) {
-            tierIndex -= 1;
-            smoothStreak = 0;
-            lastTierChangeAt = nowMs;
-          }
-        } else {
-          smoothStreak = 0;
-        }
+        smoothSince = null;
       }
+      resetWindow();
       return activeProfile();
     },
   };

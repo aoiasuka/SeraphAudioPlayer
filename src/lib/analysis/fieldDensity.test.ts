@@ -71,64 +71,60 @@ describe("声场散点密度", () => {
     expect(Math.round(2 * 1.1) / (2 / dpr)).toBe(1.5);
   });
 
-  it("自适应画质档位：动态层限制像素比，连续慢帧降档并在稳定后逐级回升", () => {
+  it("动态层按画质限制像素比和后台供帧周期", () => {
     expect(resolveDynamicFieldPixelRatio(1.5, FIELD_QUALITY_PROFILES.high.maxPixelRatio)).toBe(3);
     expect(resolveDynamicFieldPixelRatio(1.5, FIELD_QUALITY_PROFILES.balanced.maxPixelRatio)).toBe(2);
     expect(resolveDynamicFieldPixelRatio(1.5, FIELD_QUALITY_PROFILES.eco.maxPixelRatio)).toBe(1.5);
 
-    const controller = createAdaptiveFieldQuality({
-      slowDrawMs: 16,
-      downgradeAfterSlowFrames: 3,
-      upgradeAfterSmoothFrames: 5,
-      upgradeCooldownMs: 1000,
-    });
-    expect(controller.current().tier).toBe("high");
+    for (const profile of Object.values(FIELD_QUALITY_PROFILES)) {
+      expect(profile.dataIntervalMs).toBe(16);
+    }
+  });
+});
 
-    // 连续 3 个慢帧降到 balanced
-    for (let i = 0; i < 3; i += 1) {
-      controller.record({ drawMs: 20, frameGapMs: 33, targetIntervalMs: 33, nowMs: i * 33 });
+describe("按实际刷新预算自动调节画质", () => {
+  it.each([60, 144, 165])("%iHz 持续掉到一半帧率，低 JS 耗时也能降档", (hz) => {
+    const controller = createAdaptiveFieldQuality();
+    const target = 1000 / hz;
+    for (let time = 0; time < 650; time += target * 2) {
+      controller.record({ drawMs: 2, frameGapMs: target * 2, targetIntervalMs: target, nowMs: time });
     }
     expect(controller.current().tier).toBe("balanced");
-
-    // 再连续 3 个慢帧降到 eco
-    for (let i = 0; i < 3; i += 1) {
-      controller.record({ drawMs: 22, frameGapMs: 33, targetIntervalMs: 33, nowMs: 200 + i * 33 });
+    for (let time = 650; time < 1300; time += target * 2) {
+      controller.record({ drawMs: 2, frameGapMs: target * 2, targetIntervalMs: target, nowMs: time });
     }
     expect(controller.current().tier).toBe("eco");
+  });
 
-    // 冷却期未过之前不升档；冷却期过后连续流畅帧逐级升回 balanced -> high
-    for (let i = 0; i < 5; i += 1) {
-      controller.record({ drawMs: 4, frameGapMs: 33, targetIntervalMs: 33, nowMs: 500 + i * 33 });
+  it("单次卡顿与后台长间隔不会降档，稳定高刷保留高画质", () => {
+    const controller = createAdaptiveFieldQuality();
+    for (let time = 0; time < 2000; time += 1000 / 144) {
+      controller.record({ drawMs: 1, frameGapMs: time === 0 ? 80 : 1000 / 144, targetIntervalMs: 1000 / 144, nowMs: time });
+    }
+    controller.record({ drawMs: 1, frameGapMs: 800, targetIntervalMs: 1000 / 144, nowMs: 3000 });
+    expect(controller.current().tier).toBe("high");
+  });
+
+  it("主动限帧不算掉帧；升档要检查下一档预算并经过稳定期", () => {
+    const controller = createAdaptiveFieldQuality({ mode: "eco", upgradeStableMs: 1000, upgradeCooldownMs: 1000 });
+    controller.setMode("auto");
+    for (let time = 0; time < 3000; time += 1000 / 30) {
+      controller.record({ drawMs: 4, frameGapMs: 1000 / 30, targetIntervalMs: 1000 / 30, upgradeTargetIntervalMs: 1000 / 144, nowMs: time });
     }
     expect(controller.current().tier).toBe("eco");
-
-    for (let i = 0; i < 5; i += 1) {
-      controller.record({ drawMs: 4, frameGapMs: 33, targetIntervalMs: 33, nowMs: 1500 + i * 33 });
+    for (let time = 3000; time < 4600; time += 1000 / 30) {
+      controller.record({ drawMs: 1, frameGapMs: 1000 / 30, targetIntervalMs: 1000 / 30, upgradeTargetIntervalMs: 1000 / 144, nowMs: time });
     }
     expect(controller.current().tier).toBe("balanced");
-
-    for (let i = 0; i < 5; i += 1) {
-      controller.record({ drawMs: 4, frameGapMs: 33, targetIntervalMs: 33, nowMs: 3000 + i * 33 });
+    for (let time = 4600; time < 6500; time += 1000 / 144) {
+      controller.record({ drawMs: 1, frameGapMs: 1000 / 144, targetIntervalMs: 1000 / 144, nowMs: time });
     }
     expect(controller.current().tier).toBe("high");
+  });
 
-    // 即使 JS 耗时很低，连续 GPU/合成器阻塞导致帧间隔 >48ms 也会自动降档；切后台长间隔(>500ms)不误判
-    controller.record({ drawMs: 2, frameGapMs: 800, targetIntervalMs: 16, nowMs: 3200 });
-    controller.record({ drawMs: 2, frameGapMs: 800, targetIntervalMs: 16, nowMs: 3300 });
-    controller.record({ drawMs: 2, frameGapMs: 800, targetIntervalMs: 16, nowMs: 3400 });
+  it("固定画质不被自动控制器覆盖", () => {
+    const controller = createAdaptiveFieldQuality({ mode: "high" });
+    for (let time = 0; time < 2000; time += 50) controller.record({ drawMs: 40, frameGapMs: 50, targetIntervalMs: 7, nowMs: time });
     expect(controller.current().tier).toBe("high");
-    for (let i = 0; i < 3; i += 1) {
-      controller.record({ drawMs: 2, frameGapMs: 65, targetIntervalMs: 16, nowMs: 3500 + i * 65 });
-    }
-    expect(controller.current().tier).toBe("balanced");
-
-    // 固定画质模式不受慢帧影响
-    controller.setMode("high");
-    for (let i = 0; i < 5; i += 1) {
-      controller.record({ drawMs: 30, frameGapMs: 80, targetIntervalMs: 16, nowMs: 4000 + i * 80 });
-    }
-    expect(controller.current().tier).toBe("high");
-    controller.setMode("eco");
-    expect(controller.current().tier).toBe("eco");
   });
 });

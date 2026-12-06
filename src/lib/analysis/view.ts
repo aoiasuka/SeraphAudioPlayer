@@ -1,8 +1,9 @@
 /**
- * 分析面板显示状态机：帧摄入（~30fps IPC 轮询）+ 每帧步进（rAF）。
+ * 分析面板显示状态机：独立摄入后端帧，按固定 60 FPS 显示时钟步进。
  *
  * 弹道学约定（与设计演示 design/visualizer-demo 一致）：
- * - 频谱快攻慢放（attack 24/s、release 7/s），峰值保持线 3.5 dB/s 缓落
+ * - 播放时频谱快攻慢放，峰值保持线 3.5 dB/s 缓落
+ * - 断流超过 0.25s 后频谱和峰值线按 60 dB/s 收尾，最多约 1.5s 回到底部
  * - 电平 RMS 攻击 9/s 释放 2.6/s；峰值保持 1.4s 后 14 dB/s 回落
  * - CLIP 任一声道峰值达到满幅（> -0.01 dBFS）置位，3s 自动解除
  * - 数据断流（暂停/停止）超过 0.25s 后所有量优雅衰减，瀑布继续走纸
@@ -25,6 +26,8 @@ import {
 
 const PEAK_HOLD_SECONDS = 1.4;
 const PEAK_FALL_DB_PER_SEC = 14;
+const SPECTRUM_PEAK_FALL_DB_PER_SEC = 3.5;
+const SPECTRUM_STALE_FALL_DB_PER_SEC = 60;
 const CLIP_HOLD_SECONDS = 3;
 /**
  * 满幅判定：16 位正向满幅是 32767/32768 ≈ -0.0003 dBFS，留一点量化余量。
@@ -36,7 +39,7 @@ const CLIP_THRESHOLD_DB = -0.01;
 const HISTORY_MAX_CATCH_UP_ROWS = 4;
 /** 断流判定：超过该间隔没有新帧就进入衰减模式 */
 const STALE_AFTER_SEC = 0.25;
-/** 与刷新率无关的一阶时间常数（秒）：在 144Hz/60Hz rAF 间平滑插值，消除 30Hz 阶梯感 */
+/** 与帧间隔无关的一阶时间常数（秒）：每次显示刷新按经过的时间平滑插值 */
 const SPECTRUM_ATTACK_TAU_SEC = 0.022;
 const SPECTRUM_RELEASE_TAU_SEC = 0.125;
 const RMS_ATTACK_TAU_SEC = 0.095;
@@ -209,7 +212,7 @@ export function applyAnalysisFrame(
   view.targetCorr = frame.correlation;
 
   // 若调用方未在帧间运行 stepAnalysisView（如纯弹道单测），直接按帧间 dt 步进；
-  // 运行了 rAF 渲染循环时，由 stepAnalysisView 在每次显示刷新中顺滑插值。
+  // 运行了显示时钟时，由 stepAnalysisView 在每次绘制中顺滑插值。
   if (!view.steppedSinceFrame) {
     advanceBallistics(view, dt);
   }
@@ -233,7 +236,7 @@ export function applyAnalysisFrame(
   }
 }
 
-/** 每帧步进：rAF 节奏实时插值、峰值保持、CLIP 超时、瀑布走纸、断流衰减 */
+/** 每帧步进：实时插值、峰值保持、CLIP 超时、瀑布走纸、断流衰减 */
 export function stepAnalysisView(view: AnalysisView, now: number) {
   const dt = clamp(now - (view.lastStepAt > 0 ? view.lastStepAt : now - 0.016), 0.001, 0.2);
   view.lastStepAt = now;
@@ -243,14 +246,6 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
   const stale = now - view.lastFrameAt > STALE_AFTER_SEC;
   if (!stale) {
     advanceBallistics(view, dt);
-  }
-
-  // 频谱峰值保持
-  for (let i = 0; i < view.peakHoldDb.length; i += 1) {
-    view.peakHoldDb[i] = Math.max(
-      view.spectrumDb[i],
-      view.peakHoldDb[i] - dt * 3.5
-    );
   }
 
   // 电平峰值保持回落
@@ -270,7 +265,11 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
   if (stale) {
     const kDecay = Math.min(1, dt * 3);
     for (let i = 0; i < view.spectrumDb.length; i += 1) {
-      view.spectrumDb[i] += (SPECTRUM_DB_FLOOR - view.spectrumDb[i]) * kDecay;
+      // 暂停后瞬时柱与峰值线一起有限时长收尾，避免峰值线被缓慢衰减的柱子托住。
+      view.spectrumDb[i] = Math.max(
+        SPECTRUM_DB_FLOOR,
+        view.spectrumDb[i] - dt * SPECTRUM_STALE_FALL_DB_PER_SEC
+      );
       view.targetSpectrumDb[i] = SPECTRUM_DB_FLOOR;
     }
     for (const channel of [view.levels.l, view.levels.r]) {
@@ -309,6 +308,17 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
       view.wave.l[i] *= kWave;
       view.wave.r[i] *= kWave;
     }
+  }
+
+  // 播放中的峰值保持仍慢速回落；暂停/停止断流后与瞬时频谱同步快速收尾。
+  // 放在瞬时频谱更新之后，保证峰值线始终不低于当前柱子。
+  const spectrumPeakFall = stale ? SPECTRUM_STALE_FALL_DB_PER_SEC : SPECTRUM_PEAK_FALL_DB_PER_SEC;
+  for (let i = 0; i < view.peakHoldDb.length; i += 1) {
+    view.peakHoldDb[i] = Math.max(
+      SPECTRUM_DB_FLOOR,
+      view.spectrumDb[i],
+      view.peakHoldDb[i] - dt * spectrumPeakFall
+    );
   }
 
   // 瀑布历史：平均 90ms 一行。写入时间按间隔累加而不是取当前时间——步进只在绘制

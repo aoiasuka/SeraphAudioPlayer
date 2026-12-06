@@ -52,7 +52,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
   it("只请求频谱、电平和声场；冻结停止 IPC，保留仪表且不暂停播放器", async () => {
     render(<ImmersiveAnalysis />);
     await advance(120);
-    expect(bridge.invoke).toHaveBeenCalledWith("get_analysis_frame", expect.objectContaining({ demand: { spectrum: true, loudness: false, levels: true, field: true, scope: false, fieldPoints: 1440 } }));
+    expect(bridge.invoke).toHaveBeenCalledWith("get_analysis_frame", expect.objectContaining({ demand: { spectrum: true, loudness: false, levels: true, field: true, scope: false, fieldPoints: 1440, intervalMs: 16 } }));
     expect(screen.getByLabelText("声道相关度")).not.toHaveTextContent("—");
     fireEvent.click(screen.getByRole("button", { name: "冻结画面" }));
     await advance(20);
@@ -93,10 +93,10 @@ describe("沉浸分析的真实数据与生命周期", () => {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     fireEvent(document, new Event("visibilitychange"));
     const calls = bridge.invoke.mock.calls.length;
-    const scheduled = vi.mocked(requestAnimationFrame).mock.calls.length;
+    const draws = vi.mocked(HTMLCanvasElement.prototype.getContext).mock.calls.length;
     await advance(500);
     expect(bridge.invoke).toHaveBeenCalledTimes(calls);
-    expect(vi.mocked(requestAnimationFrame).mock.calls.length).toBe(scheduled);
+    expect(vi.mocked(HTMLCanvasElement.prototype.getContext).mock.calls.length).toBe(draws);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     fireEvent(document, new Event("visibilitychange"));
     await advance(80);
@@ -142,7 +142,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
     expect(bridge.invoke.mock.calls.at(-1)?.[1].request.sessionId).toBe(backgroundSession);
   });
 
-  it("声场每帧固定要 1440 个点，画布像素比是设备像素比的整数倍，并启用离屏图层与局部游标重绘", async () => {
+  it("高画质请求 1440 对采样，静态边框独立显示，并启用离屏图层与局部游标重绘", async () => {
     // jsdom 没有布局也没有 canvas：记录 fillRect 与 drawImage 来验证离屏缓存和局部重绘
     const rects: Array<{ canvas: HTMLCanvasElement | null; w: number; h: number }> = [];
     const draws: Array<{ target: HTMLCanvasElement; source: unknown }> = [];
@@ -200,7 +200,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
     // 冻结后移动频谱游标只重绘频谱画布，不连带重绘声场与电平
     fireEvent.click(screen.getByRole("button", { name: "冻结画面" }));
     await advance(50);
-    const levels = Array.from(document.querySelectorAll("canvas")).find((c) => c !== field && c !== spectrum && !fieldSources.has(c)) as HTMLCanvasElement | undefined;
+    const levels = document.querySelector(".immersive-levels canvas") as HTMLCanvasElement;
     const fieldClearsBeforeCursor = clears.filter((c) => c === field).length;
     const levelsClearsBeforeCursor = levels ? clears.filter((c) => c === levels).length : 0;
     const spectrumClearsBeforeCursor = clears.filter((c) => c === spectrum).length;
@@ -209,6 +209,120 @@ describe("沉浸分析的真实数据与生命周期", () => {
     expect(clears.filter((c) => c === spectrum).length).toBeGreaterThan(spectrumClearsBeforeCursor);
     expect(clears.filter((c) => c === field).length).toBe(fieldClearsBeforeCursor);
     if (levels) expect(clears.filter((c) => c === levels).length).toBe(levelsClearsBeforeCursor);
+  });
+
+  it("切换画质联动后端需求，动态层降分辨率而静态边框保持清晰，且不重建会话", async () => {
+    const contexts = new WeakMap<HTMLCanvasElement, unknown>();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+      if (!contexts.has(this)) {
+        let scale = 1;
+        contexts.set(this, new Proxy({}, {
+          get: (_target, key) => key === "setTransform" ? (a: number) => { scale = a; }
+            : key === "getTransform" ? () => ({ a: scale, d: scale }) : () => undefined,
+          set: () => true,
+        }));
+      }
+      return contexts.get(this) as never;
+    });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(238);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(238);
+    vi.stubGlobal("devicePixelRatio", 3);
+    render(<ImmersiveAnalysis />);
+    await advance(260);
+    const request = bridge.invoke.mock.calls[0][1].request;
+    act(() => useAnalysisSettingsStore.getState().setFieldQualityMode("eco"));
+    await advance(100);
+    const last = bridge.invoke.mock.calls.at(-1)![1];
+    expect(last.request).toEqual(request);
+    expect(last.demand).toMatchObject({ fieldPoints: 480, intervalMs: 16 });
+    const dynamic = screen.getByRole("img", { name: "左右声道矢量图" }) as HTMLCanvasElement;
+    const background = document.querySelector(".immersive-field-background") as HTMLCanvasElement;
+    expect(dynamic.width).toBe(238 * 1.5);
+    expect(background.width).toBe(238 * 3);
+    expect(screen.getByLabelText("声道相关度")).not.toHaveTextContent("—");
+  });
+
+  it("固定 60 FPS 下持续超预算可自动降低散点数量，保持数据更新频率", async () => {
+    const baseNow = performance.now.bind(performance);
+    let workMs = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => baseNow() + workMs);
+    const contexts = new WeakMap<HTMLCanvasElement, unknown>();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+      if (this.getAttribute("aria-label") === "左右声道矢量图") workMs += 12;
+      if (!contexts.has(this)) {
+        let scale = 1;
+        contexts.set(this, new Proxy({}, {
+          get: (_target, key) => key === "setTransform" ? (a: number) => { scale = a; }
+            : key === "getTransform" ? () => ({ a: scale, d: scale }) : () => undefined,
+          set: () => true,
+        }));
+      }
+      return contexts.get(this) as never;
+    });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(238);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(238);
+    render(<ImmersiveAnalysis />);
+    await advance(1800);
+    const demands = bridge.invoke.mock.calls.map(([, args]) => args.demand.fieldPoints);
+    expect(demands).toContain(960);
+    expect(demands.at(-1)).toBe(480);
+    expect(bridge.invoke.mock.calls.at(-1)![1].demand.intervalMs).toBe(16);
+    const session = bridge.invoke.mock.calls[0][1].request.sessionId;
+    expect(bridge.invoke.mock.calls.every(([, args]) => args.request.sessionId === session)).toBe(true);
+  });
+
+  it.each([
+    { name: "沉浸页", Component: ImmersiveAnalysis },
+    { name: "普通分析页", Component: AnalysisPage },
+  ])("$name 在减少动态效果、节能画质和 rAF 停止时，鼠标静止或移动都保持 60 FPS", async ({ Component }) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("prefers-reduced-motion"), addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(238);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(238);
+    const fields: number[] = [];
+    const spectra: number[] = [];
+    const contexts = new WeakMap<HTMLCanvasElement, unknown>();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+      const label = this.getAttribute("aria-label") ?? "";
+      if (/左右声道矢量图|立体声声场散点/.test(label)) fields.push(performance.now());
+      if (/频谱，可用|实时频谱曲线/.test(label)) spectra.push(performance.now());
+      if (!contexts.has(this)) {
+        let scale = 1;
+        contexts.set(this, new Proxy({}, {
+          get: (_target, key) => key === "setTransform" ? (a: number) => { scale = a; }
+            : key === "getTransform" ? () => ({ a: scale, d: scale })
+            : key === "measureText" ? () => ({ width: 10 })
+            : typeof key === "string" && key.startsWith("create") ? () => ({ addColorStop() {} })
+            : () => undefined,
+          set: () => true,
+        }));
+      }
+      return contexts.get(this) as never;
+    });
+    useAnalysisSettingsStore.getState().setFieldQualityMode("eco");
+    render(<Component />);
+    await advance(200);
+    const fieldStart = fields.length;
+    const spectrumStart = spectra.length;
+    await advance(1000);
+    expect(fields.length - fieldStart).toBeGreaterThanOrEqual(59);
+    expect(fields.length - fieldStart).toBeLessThanOrEqual(61);
+    expect(spectra.length - spectrumStart).toBeGreaterThanOrEqual(59);
+    expect(spectra.length - spectrumStart).toBeLessThanOrEqual(61);
+    const spectrum = screen.getByRole("img", { name: /频谱，可用|实时频谱曲线/ });
+    const movingFieldStart = fields.length;
+    const movingSpectrumStart = spectra.length;
+    for (let i = 0; i < 100; i++) {
+      fireEvent.pointerMove(spectrum, { clientX: i % 200 });
+      fireEvent.mouseMove(spectrum, { clientX: i % 200 });
+      await advance(5);
+    }
+    expect(fields.length - movingFieldStart).toBeGreaterThanOrEqual(29);
+    expect(fields.length - movingFieldStart).toBeLessThanOrEqual(31);
+    expect(spectra.length - movingSpectrumStart).toBeGreaterThanOrEqual(29);
+    expect(spectra.length - movingSpectrumStart).toBeLessThanOrEqual(31);
+    expect(requestAnimationFrame).not.toHaveBeenCalled();
+    expect(bridge.invoke.mock.calls.at(-1)![1].demand.intervalMs).toBe(16);
   });
 
   it("纯浏览器不伪造分析数据，冻结、画质切换和键盘游标仍可使用", async () => {

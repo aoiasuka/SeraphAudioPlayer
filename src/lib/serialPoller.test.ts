@@ -74,4 +74,20 @@ describe("串行轮询的生命周期", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(onData).toHaveBeenCalledWith("fresh");
   });
+
+  it("onData 返回数字时按该回退时间安排下一次轮询", async () => {
+    const poller = createSerialPoller();
+    const read = vi.fn(async () => "dup");
+    stop = poller.start({
+      intervalMs: 30,
+      read,
+      onData: () => 4,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
 });

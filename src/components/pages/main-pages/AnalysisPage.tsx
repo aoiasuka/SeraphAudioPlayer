@@ -5,6 +5,7 @@ import {
   drawLoudnessDeviationBar,
   drawOscilloscope,
   drawSoundField,
+  drawSoundFieldBackground,
   drawSpectrogram,
   drawSpectrumChart,
   drawVuMeter,
@@ -35,6 +36,8 @@ import {
   ANALYSIS_BIN_COUNT,
   HISTORY_ROWS,
   HISTORY_WINDOW_SEC,
+  LEVEL_DB_FLOOR,
+  SPECTRUM_DB_FLOOR,
 } from "@/lib/analysis/types";
 import { isTauriRuntime } from "@/lib/tauri";
 import {
@@ -43,6 +46,8 @@ import {
   resolveDynamicFieldPixelRatio,
   type FieldQualityMode,
 } from "@/lib/analysis/fieldDensity";
+import { createAnalysisFrameClock } from "@/lib/analysis/frameClock";
+import { createAnalysisPerformance } from "@/lib/analysis/performance";
 import {
   createScatterFrameCache,
   type ScatterTrailSample,
@@ -60,9 +65,7 @@ import { useImmersiveStore } from "@/store/immersive";
 import { AnalysisLayoutEditor } from "./AnalysisLayoutEditor";
 
 const POLL_INTERVAL_MS = 16; // ~60fps 数据泵
-/** 渲染节流：播放时跟随显示器原生 rAF（60/144Hz 零拍频），待机衰减时 ~30fps */
-const DRAW_INTERVAL_ACTIVE = 0;
-const DRAW_INTERVAL_STANDBY = 1 / 30;
+const PAGE_TRAIL_SLOTS = Math.ceil(280 / POLL_INTERVAL_MS) * 2 + 2;
 
 const fmt1 = (value: number | null) => (value === null ? "--.-" : value.toFixed(1));
 
@@ -369,20 +372,21 @@ export function AnalysisPage() {
   const spectrumGeomRef = useRef<SpectrumGeometry | null>(null);
   const spectrumBgRef = useRef<StaticLayerCache | undefined>(undefined);
   const levelsBgRef = useRef<StaticLayerCache | undefined>(undefined);
-  const fieldCacheRef = useRef(createScatterFrameCache(16));
+  const fieldCacheRef = useRef(createScatterFrameCache(PAGE_TRAIL_SLOTS));
+  const frameClockRef = useRef(createAnalysisFrameClock());
+  const [analysisPerformance] = useState(() => createAnalysisPerformance("page"));
   const fieldQualityRef = useRef(createAdaptiveFieldQuality({ slowDrawMs: 14, mode: fieldQualityMode }));
   const heatCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const spectroCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(
     null
   );
-  const lastDrawRef = useRef(0);
-  const lastFrameGapRef = useRef(0);
   const lastTextAtRef = useRef(-Infinity);
-  const spectrumDirtyRef = useRef(false);
-  const wakeLoopRef = useRef<((spectrumOnly?: boolean) => void) | null>(null);
+  const wakeLoopRef = useRef<((spectrumOnly?: boolean, immediate?: boolean) => void) | null>(null);
 
   useEffect(() => {
     fieldQualityRef.current.setMode(fieldQualityMode);
+    frameClockRef.current.resetDraw();
+    wakeLoopRef.current?.();
   }, [fieldQualityMode]);
 
   // 设置项经 ref 供渲染循环读取（不重建 rAF 循环）
@@ -397,6 +401,7 @@ export function AnalysisPage() {
     scopeSplit,
     scopeTrigger,
     standby: false,
+    visibleCount,
   });
   optsRef.current.fieldMode = fieldMode;
   optsRef.current.fieldShowCorrelation = fieldShowCorrelation;
@@ -407,6 +412,7 @@ export function AnalysisPage() {
   optsRef.current.spectrumShowPeakHold = spectrumShowPeakHold;
   optsRef.current.scopeSplit = scopeSplit;
   optsRef.current.scopeTrigger = scopeTrigger;
+  optsRef.current.visibleCount = visibleCount;
 
   const editingRef = useRef(false);
   editingRef.current = editing;
@@ -414,6 +420,7 @@ export function AnalysisPage() {
   const loudBarCanvas = useRef<HTMLCanvasElement | null>(null);
   const levelsCanvas = useRef<HTMLCanvasElement | null>(null);
   const fieldCanvas = useRef<HTMLCanvasElement | null>(null);
+  const fieldBackgroundCanvas = useRef<HTMLCanvasElement | null>(null);
   const spectrumCanvas = useRef<HTMLCanvasElement | null>(null);
   const cascadeCanvas = useRef<HTMLCanvasElement | null>(null);
   const scopeCanvas = useRef<HTMLCanvasElement | null>(null);
@@ -440,6 +447,7 @@ export function AnalysisPage() {
           h: entry.contentRect.height,
         });
       }
+      wakeLoopRef.current?.();
     });
     roRef.current.observe(el);
   };
@@ -448,26 +456,43 @@ export function AnalysisPage() {
   const standby = isTauriRuntime() && !isPlaying;
   optsRef.current.standby = standby;
 
+  useEffect(() => {
+    frameClockRef.current.resetDraw();
+    fieldQualityRef.current.reset();
+    wakeLoopRef.current?.();
+  }, [standby, editing, visibleCount, fieldMode, fieldShowCorrelation, spectrogramMode, levelsMode, levelsShowPeak, levelsShowRms, spectrumShowPeakHold, scopeSplit, scopeTrigger, loudnessTarget]);
+
   // 数据泵：桌面轮询后端；纯浏览器用模拟器
   useEffect(() => {
     const view = viewRef.current;
     if (visibleCount === 0 || editing || immersiveOpen) return undefined;
+    const deliver = (frame: Parameters<typeof applyAnalysisFrame>[1]) => {
+      const nowMs = performance.now();
+      applyAnalysisFrame(view, frame, nowMs / 1000);
+      if (panels.field && frame.scatter.length >= 2) {
+        lastScatterSourceRef.current = view.stereo.pts;
+        trailRef.current.push({ points: view.stereo.pts, capturedAtMs: nowMs });
+        if (trailRef.current.length > PAGE_TRAIL_SLOTS) trailRef.current.shift();
+      }
+      wakeLoopRef.current?.(false, false);
+    };
     if (isTauriRuntime()) {
       if (!isPlaying) return undefined;
       return pollVisualizer("get_analysis_frame", sessionId,
-        (frame) => applyAnalysisFrame(view, frame, performance.now() / 1000), {
+        deliver, () => ({
           spectrum: panels.spectrum || panels.spectrogram,
           loudness: panels.loudness, levels: panels.levels, field: panels.field, scope: panels.scope,
-          fieldPoints: PAGE_FIELD_POINTS,
-        });
+          fieldPoints: Math.min(PAGE_FIELD_POINTS, fieldQualityRef.current.current().maxPoints),
+          intervalMs: fieldQualityRef.current.current().dataIntervalMs,
+        }), { onPoll: (sample) => analysisPerformance.poll(sample) });
     }
     const simulator = createAnalysisSimulator();
     return visualizerPoller.start({
       intervalMs: POLL_INTERVAL_MS,
       read: async () => simulator.next(POLL_INTERVAL_MS / 1000),
-      onData: (frame) => applyAnalysisFrame(view, frame, performance.now() / 1000),
+      onData: deliver,
     });
-  }, [isPlaying, sessionId, panels.spectrum, panels.spectrogram, panels.loudness, panels.levels, panels.field, panels.scope, visibleCount, editing, immersiveOpen]);
+  }, [isPlaying, sessionId, panels.spectrum, panels.spectrogram, panels.loudness, panels.levels, panels.field, panels.scope, visibleCount, editing, immersiveOpen, analysisPerformance]);
 
   // 换曲目：后端通过 sessionId 原子切换会话，前端同步清空显示。
   useEffect(() => {
@@ -495,20 +520,37 @@ export function AnalysisPage() {
   useEffect(() => {
     if (immersiveOpen) return;
     let disposed = false;
-    let raf = 0;
+    let forceDraw = true;
+    let backgroundKey = "";
+    let backgroundNode: HTMLCanvasElement | null = null;
+    const clock = frameClockRef.current;
+    let spectrumMs = 0;
+    let fieldMs = 0;
+    let levelsMs = 0;
+    const requestFrame = () => {
+      if (!disposed && document.visibilityState !== "hidden") clock.request(renderLoop);
+    };
 
     const drawCanvas = (
       canvasRef: React.RefObject<HTMLCanvasElement | null>,
-      painter: (ctx: CanvasRenderingContext2D, w: number, h: number) => void
+      painter: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
+      pixelRatioOverride?: number
     ) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
+      const startedAt = analysisPerformance.enabled ? performance.now() : 0;
       const size = canvas.parentElement
         ? sizesRef.current.get(canvas.parentElement)
         : undefined;
-      const prepared = prepCanvas(canvas, size);
+      const prepared = prepCanvas(canvas, size, 1, pixelRatioOverride);
       if (!prepared) return;
       painter(prepared.ctx, prepared.w, prepared.h);
+      if (analysisPerformance.enabled) {
+        const elapsed = performance.now() - startedAt;
+        if (canvasRef === spectrumCanvas) spectrumMs += elapsed;
+        else if (canvasRef === levelsCanvas) levelsMs += elapsed;
+        else if (canvasRef === fieldCanvas || canvasRef === fieldBackgroundCanvas) fieldMs += elapsed;
+      }
     };
 
     const updateSpectrumCursorMeta = (view: ReturnType<typeof createAnalysisView>) => {
@@ -521,47 +563,28 @@ export function AnalysisPage() {
       }
     };
 
-    const renderLoop = () => {
+    const renderLoop = (nowMs: number) => {
       if (disposed || document.visibilityState === "hidden") return;
-      raf = window.requestAnimationFrame(renderLoop);
       if (editingRef.current) return; // 图纸模式：冻结仪表渲染，帧预算让给拖拽
-      const nowMs = performance.now();
       const now = nowMs / 1000;
       const opts = optsRef.current;
+      if (opts.visibleCount === 0) return;
       const view = viewRef.current;
       const colors = (colorsRef.current ??= resolveArchiveColors());
       const qualityProfile = fieldQualityRef.current.current();
-      const minInterval = opts.standby
-        ? DRAW_INTERVAL_STANDBY
-        : qualityProfile.tier === "eco"
-          ? 1 / 30
-          : DRAW_INTERVAL_ACTIVE;
+      const targetIntervalMs = clock.interval();
+      const due = forceDraw || clock.due(nowMs);
 
-      if (spectrumDirtyRef.current && now - lastDrawRef.current < minInterval) {
-        spectrumDirtyRef.current = false;
-        drawCanvas(spectrumCanvas, (ctx, w, h) => {
-          spectrumGeomRef.current = drawSpectrumChart(
-            ctx,
-            w,
-            h,
-            view,
-            colors,
-            cursorBinRef.current,
-            { showPeakHold: opts.spectrumShowPeakHold },
-            spectrumBgRef
-          );
-        });
-        updateSpectrumCursorMeta(view);
+      if (!due) {
+        requestFrame();
         return;
       }
-
-      if (now - lastDrawRef.current < minInterval) return;
-      const frameGapMs = lastFrameGapRef.current > 0 ? nowMs - lastFrameGapRef.current : 16.67;
-      lastFrameGapRef.current = nowMs;
-      lastDrawRef.current = now;
-      spectrumDirtyRef.current = false;
+      const wasForced = forceDraw;
+      forceDraw = false;
+      const frameGapMs = clock.commit(nowMs);
 
       const drawStart = performance.now();
+      spectrumMs = fieldMs = levelsMs = 0;
       stepAnalysisView(view, now);
 
       // 声场余晖：按真实时间窗口（约 250ms）保持分帧离屏缓存
@@ -569,7 +592,7 @@ export function AnalysisPage() {
       if (!opts.standby && view.stereo.pts.length > 0 && view.stereo.pts !== lastScatterSourceRef.current) {
         lastScatterSourceRef.current = view.stereo.pts;
         trail.push({ points: view.stereo.pts, capturedAtMs: nowMs });
-        if (trail.length > 16) trail.shift();
+        if (trail.length > PAGE_TRAIL_SLOTS) trail.shift();
       }
       while (trail.length > 0 && nowMs - trail[0].capturedAtMs > 280) {
         trail.shift();
@@ -590,6 +613,14 @@ export function AnalysisPage() {
       });
       const dynRatio = resolveDynamicFieldPixelRatio(window.devicePixelRatio || 1, qualityProfile.maxPixelRatio);
       const pageMaxPoints = Math.min(PAGE_FIELD_POINTS, qualityProfile.maxPoints);
+      drawCanvas(fieldBackgroundCanvas, (ctx, w, h) => {
+        const key = `${w}|${h}|${window.devicePixelRatio}|${opts.fieldMode}|${opts.fieldShowCorrelation}|${colors.ink}|${colors.line}`;
+        if (backgroundKey !== key || backgroundNode !== fieldBackgroundCanvas.current) {
+          drawSoundFieldBackground(ctx, w, h, colors, opts.fieldMode, opts.fieldShowCorrelation);
+          backgroundKey = key;
+          backgroundNode = fieldBackgroundCanvas.current;
+        }
+      });
       drawCanvas(fieldCanvas, (ctx, w, h) =>
         drawSoundField(
           ctx,
@@ -603,12 +634,14 @@ export function AnalysisPage() {
           {
             cache: fieldCacheRef.current,
             maxPoints: pageMaxPoints,
-            trailFrames: qualityProfile.trailFrames * 2,
+            trailFrames: PAGE_TRAIL_SLOTS,
+            trailMs: Math.min(280, qualityProfile.trailMs),
             dynamicPixelRatio: dynRatio,
             nowMs,
+            background: false,
           }
         )
-      );
+      , dynRatio);
       drawCanvas(spectrumCanvas, (ctx, w, h) => {
         spectrumGeomRef.current = drawSpectrumChart(
           ctx,
@@ -662,14 +695,21 @@ export function AnalysisPage() {
         ctx.drawImage(cache.canvas, 0, 0, w, h);
       });
 
-      if (!opts.standby && view.hasData) {
+      if (!opts.standby && view.hasData && !wasForced) {
         fieldQualityRef.current.record({
           drawMs: performance.now() - drawStart,
           frameGapMs,
-          targetIntervalMs: minInterval > 0 ? minInterval * 1000 : 30,
+          targetIntervalMs,
+          upgradeTargetIntervalMs: targetIntervalMs,
           nowMs,
         });
       }
+      if (analysisPerformance.enabled) analysisPerformance.draw({
+        nowMs, refreshIntervalMs: targetIntervalMs, targetIntervalMs, frameGapMs,
+        drawMs: performance.now() - drawStart, spectrumMs, fieldMs, levelsMs,
+        tier: qualityProfile.tier, pixelRatio: dynRatio, points: Math.min(pageMaxPoints, view.stereo.count),
+        cacheHits: fieldCacheRef.current.hits, cacheMisses: fieldCacheRef.current.misses,
+      });
 
       updateSpectrumCursorMeta(view);
 
@@ -709,26 +749,40 @@ export function AnalysisPage() {
           fieldMeta.current.textContent = `ρ ${corr >= 0 ? "+" : ""}${corr.toFixed(2)}`;
         }
       }
+      const decaying = trail.length > 0 || view.peakHoldDb.some((value) => value > SPECTRUM_DB_FLOOR + 0.15)
+        || view.levels.l.holdDb > LEVEL_DB_FLOOR + 0.15 || view.levels.r.holdDb > LEVEL_DB_FLOOR + 0.15;
+      if (view.hasData && (!opts.standby || decaying)) requestFrame();
     };
-    wakeLoopRef.current = (spectrumOnly) => {
-      if (spectrumOnly) spectrumDirtyRef.current = true;
+    wakeLoopRef.current = (spectrumOnly, immediate = true) => {
+      if (!spectrumOnly && immediate) {
+        forceDraw = true;
+        clock.resetDraw();
+      }
+      requestFrame();
     };
     const onVisibilityChange = () => {
-      window.cancelAnimationFrame(raf);
-      lastFrameGapRef.current = 0;
+      clock.reset();
       fieldQualityRef.current.reset();
-      if (document.visibilityState !== "hidden") raf = window.requestAnimationFrame(renderLoop);
+      forceDraw = true;
+      requestFrame();
+    };
+    const onResize = () => {
+      clock.reset();
+      fieldQualityRef.current.reset();
+      wakeLoopRef.current?.();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("resize", onResize);
     onVisibilityChange();
 
     return () => {
       disposed = true;
       wakeLoopRef.current = null;
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onResize);
+      clock.cancel();
     };
-  }, [immersiveOpen]);
+  }, [immersiveOpen, analysisPerformance]);
 
   const narrowPanel = "min-h-[280px] shrink-0";
 
@@ -1148,6 +1202,7 @@ export function AnalysisPage() {
               className={cn(!wide && narrowPanel)}
             >
               <div ref={observeBox} className="relative min-h-0 flex-1">
+                <canvas ref={fieldBackgroundCanvas} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" />
                 <canvas
                   ref={fieldCanvas}
                   className="absolute inset-0 h-full w-full"

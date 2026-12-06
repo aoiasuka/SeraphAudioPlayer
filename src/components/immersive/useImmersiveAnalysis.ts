@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import {
-  IMMERSIVE_FIELD_POINTS,
   createAdaptiveFieldQuality,
   fieldPixelRatio,
   resolveDynamicFieldPixelRatio,
   type FieldQualityMode,
 } from "@/lib/analysis/fieldDensity";
+import { createAnalysisFrameClock } from "@/lib/analysis/frameClock";
+import { createAnalysisPerformance } from "@/lib/analysis/performance";
 import { createAnalysisSession, pollVisualizer } from "@/lib/analysis/polling";
 import { applyAnalysisFrame, createAnalysisView, stepAnalysisView } from "@/lib/analysis/view";
 import { ANALYSIS_BIN_COUNT, SPECTRUM_DB_FLOOR, LEVEL_DB_FLOOR } from "@/lib/analysis/types";
@@ -16,17 +17,18 @@ import { usePlayerStore } from "@/store/player";
 import {
   createImmersiveFieldCache,
   drawImmersiveField,
+  drawImmersiveFieldBackground,
   drawImmersiveLevels,
   drawImmersiveSpectrum,
-  IMMERSIVE_FIELD_TRAIL_FRAMES,
+  IMMERSIVE_FIELD_TRAIL_POOL_SIZE,
   levelLabel,
   type FieldTrailSample,
   type StaticLayerCache,
 } from "./analysisRender";
 
 const TEXT_UPDATE_INTERVAL_MS = 125;
-const TRAIL_EXPIRE_MS = (1000 / 30) * 14;
-const MAX_TRAIL_SAMPLES = IMMERSIVE_FIELD_TRAIL_FRAMES * 2;
+const TRAIL_EXPIRE_MS = 1000 / 3;
+const MAX_TRAIL_SAMPLES = IMMERSIVE_FIELD_TRAIL_POOL_SIZE;
 
 export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityMode: FieldQualityMode = "auto") {
   const [context] = useState(() => ({
@@ -39,9 +41,12 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
     spectrumBg: { current: undefined as StaticLayerCache | undefined },
     levelsBg: { current: undefined as StaticLayerCache | undefined },
     quality: createAdaptiveFieldQuality({ slowDrawMs: 12, mode: qualityMode }),
+    clock: createAnalysisFrameClock(),
+    performance: createAnalysisPerformance("immersive"),
   }));
   const spectrumRef = useRef<HTMLCanvasElement>(null);
   const fieldRef = useRef<HTMLCanvasElement>(null);
+  const fieldBackgroundRef = useRef<HTMLCanvasElement>(null);
   const levelsRef = useRef<HTMLCanvasElement>(null);
   const frequencyRef = useRef<HTMLOutputElement>(null);
   const correlationRef = useRef<HTMLOutputElement>(null);
@@ -60,10 +65,7 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
 
   useEffect(() => {
     let disposed = false;
-    let raf = 0;
-    let waitTimer = 0;
-    let nextDrawAt = 0;
-    let lastFullDrawAt = 0;
+    let backgroundKey = "";
     let lastTextAt = -Infinity;
     let lastMetaKey = "";
     let dirtyFull = true;
@@ -71,16 +73,25 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
     let dirtySpectrum = true;
     const sizes = new Map<Element, { w: number; h: number }>();
     const colors = (colorsRef.current ??= resolveArchiveColors());
-    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let spectrumMs = 0;
+    let fieldMs = 0;
+    let levelsMs = 0;
 
     const setText = (node: HTMLElement | null, value: string) => {
       if (node && node.textContent !== value) node.textContent = value;
     };
-    const draw = (ref: RefObject<HTMLCanvasElement>, painter: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, minimumPixelRatio = 1) => {
+    const draw = (ref: RefObject<HTMLCanvasElement>, painter: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, minimumPixelRatio = 1, pixelRatioOverride?: number) => {
       const canvas = ref.current;
       if (!canvas?.parentElement) return;
-      const prepared = prepCanvas(canvas, sizes.get(canvas.parentElement), minimumPixelRatio);
+      const start = context.performance.enabled ? performance.now() : 0;
+      const prepared = prepCanvas(canvas, sizes.get(canvas.parentElement), minimumPixelRatio, pixelRatioOverride);
       if (prepared) painter(prepared.ctx, prepared.w, prepared.h);
+      if (context.performance.enabled) {
+        const elapsed = performance.now() - start;
+        if (ref === spectrumRef) spectrumMs += elapsed;
+        else if (ref === levelsRef) levelsMs += elapsed;
+        else fieldMs += elapsed;
+      }
     };
 
     const updateFrequencyReadout = () => {
@@ -113,79 +124,45 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
       setText(levelsTextRef.current, `左声道 RMS ${levelLabel(view.levels.l.rmsDb, view.hasData)}，峰值 ${levelLabel(view.levels.l.holdDb, view.hasData)}；右声道 RMS ${levelLabel(view.levels.r.rmsDb, view.hasData)}，峰值 ${levelLabel(view.levels.r.holdDb, view.hasData)} dBFS`);
     };
 
-    const clearPending = () => {
-      if (raf) {
-        window.cancelAnimationFrame(raf);
-        raf = 0;
-      }
-      if (waitTimer) {
-        window.clearTimeout(waitTimer);
-        waitTimer = 0;
-      }
-    };
+    const clearPending = () => context.clock.cancel();
 
     const requestFrame = () => {
-      if (!disposed && !raf && document.visibilityState !== "hidden") {
-        raf = window.requestAnimationFrame(render);
-      }
-    };
-
-    const scheduleWait = (delayMs: number) => {
-      if (disposed || document.visibilityState === "hidden") return;
-      if (delayMs > 18) {
-        if (!waitTimer && !raf) {
-          waitTimer = window.setTimeout(() => {
-            waitTimer = 0;
-            requestFrame();
-          }, Math.max(0, delayMs - 10));
-        }
-      } else {
-        requestFrame();
+      if (!disposed && document.visibilityState !== "hidden") {
+        context.clock.request(render);
       }
     };
 
     const render = (time: number) => {
-      raf = 0;
       if (disposed || document.visibilityState === "hidden") return;
       const isPlaying = playingRef.current;
       const isFrozen = frozenRef.current;
       const qualityProfile = context.quality.current();
-      // 播放中（高画质/均衡）跟随显示器原生 rAF（60/144/165Hz）满帧插值，消除 30Hz 阶梯感与双时钟拍频；
-      // 仅在减弱动态效果、节能降档或待机衰减时节流。
-      const interval = motionQuery.matches
-        ? 100
-        : isPlaying
-          ? (qualityProfile.tier === "eco" ? 1000 / 30 : 0)
-          : 1000 / 30;
+      const clock = context.clock;
+      const interval = clock.interval();
 
-      const dueForFull = forceFull || interval === 0 || time >= nextDrawAt;
-      if (dirtySpectrum && (!dirtyFull || !dueForFull)) {
+      const dueForFull = forceFull || clock.due(time);
+      if (!dueForFull) {
+        requestFrame();
+        return;
+      }
+      if (dirtySpectrum && !dirtyFull && isFrozen) {
+        // 游标与音频共用 60 FPS 节奏，冻结时只重画频谱。
+        clock.commit(time);
         dirtySpectrum = false;
         draw(spectrumRef, (ctx, w, h) => {
           geometryRef.current = drawImmersiveSpectrum(ctx, w, h, context.view, colors, cursorRef.current, context.spectrumBg);
         });
         updateFrequencyReadout();
         if (dirtyFull || (!isFrozen && context.view.hasData && (isPlaying || context.trail.length > 0))) {
-          scheduleWait(interval === 0 ? 0 : Math.max(0, nextDrawAt - time));
+          requestFrame();
         }
         return;
       }
 
-      if (!forceFull && interval > 0 && time < nextDrawAt) {
-        scheduleWait(nextDrawAt - time);
-        return;
-      }
-      if (interval === 0) {
-        nextDrawAt = time;
-      } else if (nextDrawAt <= 0 || time - nextDrawAt > interval) {
-        nextDrawAt = time + interval;
-      } else {
-        nextDrawAt += interval;
-      }
-
       const drawStart = performance.now();
-      const frameGapMs = lastFullDrawAt > 0 ? time - lastFullDrawAt : (interval || 16.67);
-      lastFullDrawAt = time;
+      spectrumMs = fieldMs = levelsMs = 0;
+      const frameGapMs = clock.commit(time);
+      const wasForced = forceFull;
       dirtyFull = false;
       forceFull = false;
       dirtySpectrum = false;
@@ -206,27 +183,44 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
 
       const dynamicFieldRatio = resolveDynamicFieldPixelRatio(window.devicePixelRatio, qualityProfile.maxPixelRatio);
 
+      // 静态边框保持高精度，但只在尺寸/DPI 改变时绘制；动态显示层直接使用降档后的分辨率。
+      draw(fieldBackgroundRef, (ctx, w, h) => {
+        const key = `${w}|${h}|${fieldPixelRatio(window.devicePixelRatio)}|${colors.line}|${colors.ink}`;
+        if (key !== backgroundKey) {
+          drawImmersiveFieldBackground(ctx, w, h, colors);
+          backgroundKey = key;
+        }
+      }, fieldPixelRatio(window.devicePixelRatio));
+
       draw(spectrumRef, (ctx, w, h) => {
         geometryRef.current = drawImmersiveSpectrum(ctx, w, h, view, colors, cursorRef.current, context.spectrumBg);
       });
-      // 静态菱形边框与 +L/+R 保持至少 2 倍整数倍清晰度，散点动态层按性能档位自适应像素比。
       draw(fieldRef, (ctx, w, h) => drawImmersiveField(ctx, w, h, colors, trail, {
         cache: context.fieldCache,
         maxPoints: qualityProfile.maxPoints,
-        trailFrames: qualityProfile.trailFrames * 2,
+        trailFrames: MAX_TRAIL_SAMPLES,
+        trailMs: qualityProfile.trailMs,
         dynamicPixelRatio: dynamicFieldRatio,
         nowMs: time,
-      }), fieldPixelRatio(window.devicePixelRatio));
+        background: false,
+      }), 1, dynamicFieldRatio);
       draw(levelsRef, (ctx, w, h) => drawImmersiveLevels(ctx, w, h, view, colors, context.levelsBg));
 
       updateFrequencyReadout();
       updateStatusReadouts(time, false);
+      if (context.performance.enabled) context.performance.draw({
+        nowMs: time, refreshIntervalMs: interval, targetIntervalMs: interval, frameGapMs,
+        drawMs: performance.now() - drawStart, spectrumMs, fieldMs, levelsMs,
+        tier: qualityProfile.tier, pixelRatio: dynamicFieldRatio, points: Math.min(qualityProfile.maxPoints, view.stereo.count),
+        cacheHits: context.fieldCache.hits, cacheMisses: context.fieldCache.misses,
+      });
 
-      if (isPlaying && !isFrozen && view.hasData) {
+      if (isPlaying && !isFrozen && view.hasData && !wasForced) {
         context.quality.record({
           drawMs: performance.now() - drawStart,
           frameGapMs,
-          targetIntervalMs: interval > 0 ? interval : 30,
+          targetIntervalMs: interval,
+          upgradeTargetIntervalMs: interval,
           nowMs: time,
         });
       }
@@ -236,7 +230,7 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
         || view.levels.l.holdDb > LEVEL_DB_FLOOR + 0.15 || view.levels.r.holdDb > LEVEL_DB_FLOOR + 0.15
         || trail.length > 0;
       if (!isFrozen && view.hasData && (isPlaying || decaying)) {
-        scheduleWait(interval === 0 ? 0 : Math.max(0, nextDrawAt - performance.now()));
+        requestFrame();
       }
     };
 
@@ -244,23 +238,16 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
       if (disposed || document.visibilityState === "hidden") return;
       if (options.spectrumOnly) {
         dirtySpectrum = true;
-        if (waitTimer) {
-          window.clearTimeout(waitTimer);
-          waitTimer = 0;
-        }
         requestFrame();
         return;
       }
       dirtyFull = true;
       if (options.immediate !== false) {
         forceFull = true;
-        if (waitTimer) {
-          window.clearTimeout(waitTimer);
-          waitTimer = 0;
-        }
+        context.clock.resetDraw();
         requestFrame();
       } else {
-        scheduleWait(Math.max(0, nextDrawAt - performance.now()));
+        requestFrame();
       }
     }
 
@@ -278,18 +265,19 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
     const onVisibilityChange = () => {
       clearPending();
       if (document.visibilityState !== "hidden") {
-        nextDrawAt = 0;
-        lastFullDrawAt = 0;
+        context.clock.reset();
         context.quality.reset();
         schedule({ immediate: true });
       }
     };
-    const onResize = () => schedule({ immediate: true });
-    const onMotionChange = () => schedule({ immediate: true });
+    const onResize = () => {
+      context.clock.reset();
+      context.quality.reset();
+      schedule({ immediate: true });
+    };
     scheduleRef.current = schedule;
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("resize", onResize);
-    motionQuery.addEventListener("change", onMotionChange);
     schedule({ immediate: true });
     return () => {
       disposed = true;
@@ -297,7 +285,6 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
       observer.disconnect();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("resize", onResize);
-      motionQuery.removeEventListener("change", onMotionChange);
       if (scheduleRef.current === schedule) scheduleRef.current = undefined;
     };
   }, [context]);
@@ -309,6 +296,7 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
 
   useEffect(() => {
     context.quality.reset();
+    context.clock.reset();
     scheduleRef.current?.({ immediate: true });
   }, [context, playing, frozen]);
 
@@ -326,7 +314,9 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
         if (context.trail.length > MAX_TRAIL_SAMPLES) context.trail.shift();
       }
       scheduleRef.current?.({ immediate: false });
-    }, { spectrum: true, loudness: false, levels: true, field: true, scope: false, fieldPoints: IMMERSIVE_FIELD_POINTS });
+    }, () => ({ spectrum: true, loudness: false, levels: true, field: true, scope: false,
+      fieldPoints: context.quality.current().maxPoints, intervalMs: context.quality.current().dataIntervalMs }),
+    { onPoll: (sample) => context.performance.poll(sample) });
   }, [context, playing, frozen]);
 
   const onPointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
@@ -348,5 +338,5 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
     cursorRef.current = Math.max(0, Math.min(ANALYSIS_BIN_COUNT - 1, bin));
     scheduleRef.current?.({ spectrumOnly: true });
   };
-  return { spectrumRef, fieldRef, levelsRef, frequencyRef, correlationRef, statusRef, frameTimeRef, levelsTextRef, onPointerMove, onPointerLeave, onKeyDown };
+  return { spectrumRef, fieldRef, fieldBackgroundRef, levelsRef, frequencyRef, correlationRef, statusRef, frameTimeRef, levelsTextRef, onPointerMove, onPointerLeave, onKeyDown };
 }

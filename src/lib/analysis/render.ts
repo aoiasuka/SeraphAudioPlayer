@@ -7,7 +7,9 @@
  */
 
 import {
+  configureScatterFrameCache,
   ensureStaticLayer,
+  getOrRenderScatterHistory,
   getOrRenderScatterSlot,
   type ScatterFrameCache,
   type ScatterTrailSample,
@@ -105,7 +107,8 @@ export const formatFreq = (freq: number) =>
 export function prepCanvas(
   canvas: HTMLCanvasElement,
   cachedSize?: { w: number; h: number },
-  minimumPixelRatio = 1
+  minimumPixelRatio = 1,
+  pixelRatioOverride?: number
 ): { ctx: CanvasRenderingContext2D; w: number; h: number } | null {
   // 尺寸优先取 ResizeObserver 缓存，避免渲染循环每帧读 clientWidth 强制 layout
   let w: number;
@@ -122,7 +125,9 @@ export function prepCanvas(
   if (w < 40 || h < 30) return null;
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
-  const dpr = Math.max(window.devicePixelRatio || 1, minimumPixelRatio);
+  const dpr = pixelRatioOverride !== undefined && Number.isFinite(pixelRatioOverride) && pixelRatioOverride > 0
+    ? pixelRatioOverride
+    : Math.max(window.devicePixelRatio || 1, minimumPixelRatio);
   const width = Math.max(1, Math.round(w * dpr));
   const height = Math.max(1, Math.round(h * dpr));
   if (canvas.width !== width || canvas.height !== height) {
@@ -557,6 +562,8 @@ export interface SoundFieldRenderOptions {
   trailFrames?: number;
   dynamicPixelRatio?: number;
   nowMs?: number;
+  trailMs?: number;
+  background?: boolean;
 }
 
 function drawSoundFieldBg(
@@ -675,6 +682,11 @@ function drawSoundFieldBg(
   }
 }
 
+export function drawSoundFieldBackground(ctx: CanvasRenderingContext2D, w: number, h: number, colors: ArchiveColors, mode: SoundFieldMode, showCorrelation: boolean) {
+  ctx.clearRect(0, 0, w, h);
+  drawSoundFieldBg(ctx, w, h, colors, mode, showCorrelation);
+}
+
 function drawSoundFieldPoints(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -779,12 +791,17 @@ export function drawSoundField(
   const scaleY = transform.d || 1;
   const cache = options.cache;
   const maxPoints = options.maxPoints ?? Number.MAX_SAFE_INTEGER;
+  const dynRatio = options.dynamicPixelRatio && options.dynamicPixelRatio > 0
+    ? options.dynamicPixelRatio : Math.min(scaleX, scaleY);
+  const dynScaleX = Math.min(scaleX, dynRatio);
+  const dynScaleY = Math.min(scaleY, dynRatio);
+  if (cache) configureScatterFrameCache(cache, w, h, dynScaleX, dynScaleY);
   const maxTrailFrames = cache
-    ? Math.min(cache.maxSlots, Math.max(1, options.trailFrames ?? TRAIL_ALPHA.length))
+    ? Math.min(Math.max(1, Math.floor(cache.maxSlots / 2)), Math.max(1, options.trailFrames ?? TRAIL_ALPHA.length))
     : Math.max(1, options.trailFrames ?? TRAIL_ALPHA.length);
   const nowMs = options.nowMs;
 
-  if (cache) {
+  if (options.background !== false && cache) {
     const bgKey = `${w.toFixed(2)}x${h.toFixed(2)}|${scaleX.toFixed(4)}x${scaleY.toFixed(4)}|${mode}|${showCorrelation}|${colors.ink}|${colors.line}`;
     const bgLayer = ensureStaticLayer(cache.bg, w, h, scaleX, scaleY, bgKey, (offCtx) => {
       drawSoundFieldBg(offCtx, w, h, colors, mode, showCorrelation);
@@ -795,59 +812,124 @@ export function drawSoundField(
     } else {
       drawSoundFieldBg(ctx, w, h, colors, mode, showCorrelation);
     }
-  } else {
+  } else if (options.background !== false) {
     drawSoundFieldBg(ctx, w, h, colors, mode, showCorrelation);
   }
 
-  const start = Math.max(0, trail.length - maxTrailFrames);
-  const dynRatio = options.dynamicPixelRatio && options.dynamicPixelRatio > 0
-    ? options.dynamicPixelRatio
-    : Math.min(scaleX, scaleY);
-  const dynScaleX = Math.min(scaleX, dynRatio);
-  const dynScaleY = Math.min(scaleY, dynRatio);
-
-  ctx.save();
-  for (let g = start; g < trail.length; g += 1) {
-    const entry = trail[g];
-    const isSample = !(entry instanceof Float32Array);
-    const pts = isSample ? entry.points : entry;
-    if (!pts.length) continue;
-
-    const age = trail.length - 1 - g;
-    let alpha: number;
-    if (isSample && nowMs !== undefined) {
-      const ageFrames = Math.max(0, (nowMs - entry.capturedAtMs) / PAGE_TRAIL_INTERVAL_MS);
-      alpha = TRAIL_ALPHA[0] * Math.pow(PAGE_TRAIL_DECAY_BASE, ageFrames);
-    } else {
-      alpha = TRAIL_ALPHA[age] ?? 0.06;
+  let start = Math.max(0, trail.length - maxTrailFrames);
+  if (nowMs !== undefined && options.trailMs !== undefined) {
+    while (start < trail.length) {
+      const entry = trail[start];
+      if (entry instanceof Float32Array || nowMs - entry.capturedAtMs <= options.trailMs) break;
+      start++;
     }
-    if (alpha < PAGE_TRAIL_MIN_ALPHA) continue;
+  }
+  const lastEntry = trail[trail.length - 1];
+  if (cache && trail.length > start && nowMs !== undefined && !(lastEntry instanceof Float32Array)) {
+    const timedSlice = trail.slice(start) as ScatterTrailSample[];
+    const latest = timedSlice[timedSlice.length - 1];
+    const history = timedSlice.slice(0, -1);
+    const getSlot = (sample: ScatterTrailSample, index: number) => {
+      const highlightPeakEdge = index === timedSlice.length - 1;
+      const styleKey = `${mode}|${showCorrelation}|${highlightPeakEdge ? 1 : 0}|${colors.ink}|${colors.stamp}`;
+      return getOrRenderScatterSlot(
+        cache,
+        sample.points,
+        w,
+        h,
+        dynScaleX,
+        dynScaleY,
+        maxPoints,
+        styleKey,
+        (offCtx, effScaleX, effScaleY, dedup) => {
+          drawSoundFieldPoints(offCtx, w, h, effScaleX, effScaleY, colors, mode, showCorrelation, sample.points, maxPoints, highlightPeakEdge, dedup);
+        }
+      );
+    };
 
-    const highlightPeakEdge = age === 0;
-    const styleKey = `${mode}|${showCorrelation}|${highlightPeakEdge ? 1 : 0}|${colors.ink}|${colors.stamp}`;
-    ctx.globalAlpha = alpha;
-    const layerCanvas = cache
-      ? getOrRenderScatterSlot(
+    const deltaFrames = Math.max(0, (nowMs - latest.capturedAtMs) / PAGE_TRAIL_INTERVAL_MS);
+    const decayFactor = Math.pow(PAGE_TRAIL_DECAY_BASE, deltaFrames);
+    if (decayFactor >= PAGE_TRAIL_MIN_ALPHA) {
+      ctx.save();
+      if (history.length > 0) {
+        const histStyleKey = `${mode}|${showCorrelation}|0|${colors.ink}|${colors.stamp}`;
+        const historyCanvas = getOrRenderScatterHistory(
           cache,
-          pts,
+          history,
+          latest.capturedAtMs,
           w,
           h,
           dynScaleX,
           dynScaleY,
           maxPoints,
-          styleKey,
-          (offCtx, effScaleX, effScaleY, dedup) => {
-            drawSoundFieldPoints(offCtx, w, h, effScaleX, effScaleY, colors, mode, showCorrelation, pts, maxPoints, highlightPeakEdge, dedup);
+          histStyleKey,
+          TRAIL_ALPHA[0],
+          PAGE_TRAIL_DECAY_BASE,
+          PAGE_TRAIL_INTERVAL_MS,
+          PAGE_TRAIL_MIN_ALPHA,
+          (sample, idx) => getSlot(sample, idx)
+        );
+        if (historyCanvas) {
+          ctx.globalAlpha = decayFactor;
+          ctx.drawImage(historyCanvas, 0, 0, w, h);
+        }
+      }
+      if (latest.points.length) {
+        const latestAlpha = TRAIL_ALPHA[0] * decayFactor;
+        if (latestAlpha >= PAGE_TRAIL_MIN_ALPHA) {
+          const latestCanvas = getSlot(latest, timedSlice.length - 1);
+          if (latestCanvas) {
+            ctx.globalAlpha = latestAlpha;
+            ctx.drawImage(latestCanvas, 0, 0, w, h);
           }
-        )
-      : null;
-    if (layerCanvas) {
-      ctx.drawImage(layerCanvas, 0, 0, w, h);
-    } else {
-      drawSoundFieldPoints(ctx, w, h, scaleX, scaleY, colors, mode, showCorrelation, pts, maxPoints, highlightPeakEdge);
+        }
+      }
+      ctx.restore();
     }
+  } else {
+    ctx.save();
+    for (let g = start; g < trail.length; g += 1) {
+      const entry = trail[g];
+      const isSample = !(entry instanceof Float32Array);
+      const pts = isSample ? entry.points : entry;
+      if (!pts.length) continue;
+
+      const age = trail.length - 1 - g;
+      let alpha: number;
+      if (isSample && nowMs !== undefined) {
+        const ageFrames = Math.max(0, (nowMs - entry.capturedAtMs) / PAGE_TRAIL_INTERVAL_MS);
+        alpha = TRAIL_ALPHA[0] * Math.pow(PAGE_TRAIL_DECAY_BASE, ageFrames);
+      } else {
+        alpha = TRAIL_ALPHA[age] ?? 0.06;
+      }
+      if (alpha < PAGE_TRAIL_MIN_ALPHA) continue;
+
+      const highlightPeakEdge = age === 0;
+      const styleKey = `${mode}|${showCorrelation}|${highlightPeakEdge ? 1 : 0}|${colors.ink}|${colors.stamp}`;
+      ctx.globalAlpha = alpha;
+      const layerCanvas = cache
+        ? getOrRenderScatterSlot(
+            cache,
+            pts,
+            w,
+            h,
+            dynScaleX,
+            dynScaleY,
+            maxPoints,
+            styleKey,
+            (offCtx, effScaleX, effScaleY, dedup) => {
+              drawSoundFieldPoints(offCtx, w, h, effScaleX, effScaleY, colors, mode, showCorrelation, pts, maxPoints, highlightPeakEdge, dedup);
+            }
+          )
+        : null;
+      if (layerCanvas) {
+        ctx.drawImage(layerCanvas, 0, 0, w, h);
+      } else {
+        drawSoundFieldPoints(ctx, w, h, scaleX, scaleY, colors, mode, showCorrelation, pts, maxPoints, highlightPeakEdge);
+      }
+    }
+    ctx.restore();
   }
-  ctx.restore();
 
   // 相关度动态指示条与数值
   if (!showCorrelation) return;
@@ -981,7 +1063,8 @@ export function drawSpectrumChart(
   }
 
   const count = view.spectrumDb.length;
-  const px = (index: number) => freqToX(binLogF(index, count), x0, x1);
+  const xStep = (x1 - x0) / Math.max(1, count - 1);
+  const px = (index: number) => x0 + index * xStep;
 
   // 迹线区 clip：样条平滑在陡变处的轻微过冲不越出坐标区
   ctx.save();

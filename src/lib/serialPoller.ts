@@ -3,7 +3,7 @@ export function createSerialPoller() {
   let generation = 0;
   let busy = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let active: { intervalMs: number; run: (generation: number, current: () => boolean) => Promise<void> } | null = null;
+  let active: { intervalMs: number; run: (generation: number, current: () => boolean) => Promise<number | undefined> } | null = null;
   const visible = () => document.visibilityState !== "hidden";
   const clearTimer = () => {
     if (timer !== undefined) clearTimeout(timer);
@@ -19,13 +19,16 @@ export function createSerialPoller() {
     const task = active;
     const version = generation;
     const started = performance.now();
+    let nextDelay: number | undefined;
     busy = true;
     try {
-      await task.run(version, () => active === task && generation === version && visible());
+      nextDelay = await task.run(version, () => active === task && generation === version && visible());
     } finally {
       busy = false;
-      schedule(active === task && generation === version
-        ? Math.max(0, task.intervalMs - (performance.now() - started)) : 0);
+      const delay = active === task && generation === version
+        ? (typeof nextDelay === "number" ? Math.max(0, nextDelay) : Math.max(0, task.intervalMs - (performance.now() - started)))
+        : 0;
+      schedule(delay);
     }
   };
   const onVisibilityChange = () => {
@@ -37,7 +40,7 @@ export function createSerialPoller() {
     start<T>(options: {
       intervalMs: number;
       read: (generation: number) => Promise<T>;
-      onData: (value: T) => void;
+      onData: (value: T) => number | void;
       onError?: (error: unknown) => void;
     }) {
       generation += 1;
@@ -46,10 +49,14 @@ export function createSerialPoller() {
         run: async (version: number, current: () => boolean) => {
           try {
             const value = await options.read(version);
-            if (current()) options.onData(value);
+            if (current()) {
+              const overrideDelay = options.onData(value);
+              if (typeof overrideDelay === "number") return overrideDelay;
+            }
           } catch (error) {
             if (current()) options.onError?.(error);
           }
+          return undefined;
         },
       };
       active = task;

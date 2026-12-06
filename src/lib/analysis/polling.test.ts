@@ -7,7 +7,7 @@ import { encodeAnalysisFrame, encodeSpectrumFrame } from "./wire.testutil";
 const bridge = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/lib/tauri", () => ({ invoke: bridge.invoke }));
 
-import { pollVisualizer } from "./polling";
+import { pollVisualizer, type VisualizerPollSample } from "./polling";
 
 const DEMAND = { spectrum: true, loudness: false, levels: true, field: false, scope: false };
 
@@ -100,5 +100,34 @@ describe("pollVisualizer（VIZ-01 二进制帧）", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain("get_analysis_frame");
     expect(onFrame).toHaveBeenCalled();
+  });
+
+  it("质量调整读取新需求，丢弃在途旧配置帧但保留请求身份和序列连续性", async () => {
+    let complete!: (value: ArrayBuffer) => void;
+    bridge.invoke.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+    bridge.invoke.mockImplementation(async (_command: string, args: { request: { requestId: string } }) => analysisFrame(args.request.requestId, 11, 0.5));
+    let demand = { ...DEMAND, fieldPoints: 1440, intervalMs: 16 };
+    const onFrame = vi.fn();
+    const seen: VisualizerPollSample[] = [];
+    const stop = pollVisualizer("get_analysis_frame", "quality", onFrame, () => demand, { onPoll: (sample) => seen.push(sample) });
+    await tick(0);
+    const oldRequest = bridge.invoke.mock.calls[0][1].request;
+    demand = { ...demand, fieldPoints: 480, intervalMs: 32 };
+    complete(analysisFrame(oldRequest.requestId, 10, -1));
+    await tick(80);
+    stop();
+    expect(seen[0].outcome).toBe("stale");
+    expect(onFrame).toHaveBeenCalledTimes(1);
+    expect(onFrame.mock.calls[0][0].sequence).toBe(11);
+    expect(bridge.invoke.mock.calls[1][1]).toEqual({ request: oldRequest, demand });
+  });
+
+  it("重复帧和空帧不会使请求速率超过正常的 16ms 周期", async () => {
+    bridge.invoke.mockResolvedValue(new ArrayBuffer(0));
+    const stop = pollVisualizer("get_analysis_frame", "empty", vi.fn(), DEMAND);
+    await tick(1000);
+    stop();
+    expect(bridge.invoke.mock.calls.length).toBeLessThanOrEqual(63);
+    expect(bridge.invoke.mock.calls.length).toBeGreaterThan(30);
   });
 });

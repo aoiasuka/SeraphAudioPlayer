@@ -75,7 +75,7 @@ function TransportButtons() {
     <div className="immersive-transport-buttons">
       <button className="immersive-icon" aria-label="随机播放" aria-pressed={shuffle} title="随机播放" onClick={toggleShuffle}><Shuffle size={16} strokeWidth={1.4} /></button>
       <button className="immersive-icon immersive-skip" aria-label="上一首" title="上一首" onClick={prevTrack}><SkipBack size={16} strokeWidth={1.3} /></button>
-      <button className="immersive-icon immersive-play" aria-label={playing ? "暂停" : "播放"} title={playing ? "暂停" : "播放"} onClick={togglePlayback}>{playing ? <Pause size={20} strokeWidth={1.4} /> : <Play size={20} strokeWidth={1.4} />}</button>
+      <button className="immersive-icon immersive-play" aria-label={playing ? "暂停" : "播放"} title={playing ? "暂停" : "播放"} onClick={togglePlayback}>{playing ? <Pause size={20} strokeWidth={2} /> : <Play size={20} strokeWidth={2} />}</button>
       <button className="immersive-icon immersive-skip" aria-label="下一首" title="下一首" onClick={nextTrack}><SkipForward size={16} strokeWidth={1.3} /></button>
       <button className="immersive-icon" aria-label="单曲循环" aria-pressed={loop} title="单曲循环" onClick={toggleLoop}><Repeat1 size={16} strokeWidth={1.4} /></button>
     </div>
