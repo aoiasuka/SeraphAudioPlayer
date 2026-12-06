@@ -41,8 +41,14 @@ fn is_safe_cover_url(raw: &str) -> bool {
 
 /// 多艺术家字段的分隔符（与本地歌词目录、AMLL 元数据核对同一套）。
 const ARTIST_SEPARATORS: [char; 6] = ['/', '&', ',', '，', '、', ';'];
-/// 一次匹配最多尝试下载几张候选图（搜索结果本身只有 3～5 条）。
+/// 每个搜索源一次最多尝试下载几张候选图。
 const MAX_COVER_DOWNLOAD_ATTEMPTS: usize = 3;
+
+#[derive(Clone, Copy)]
+enum CoverMatch {
+    Artist,
+    Album,
+}
 
 /// 比对用的键：简繁统一（都转繁体）后再做 `normalize_for_match`（全半角、大小写、标点空白）。
 /// 本地标签是简体而搜索结果是繁体（或反过来）时仍算同一个名字。
@@ -58,7 +64,25 @@ fn artist_keys(value: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|key| !key.is_empty() && key != "unknown" && key != "unknownartist")
 }
 
-/// NET-01：要找封面的那首曲目。搜索结果必须与它的曲名（和艺术家）对得上才会被采用。
+/// 碟号只影响音轨位置，不影响专辑封面；保留 Live / Deluxe 等版本信息。
+fn album_key(value: &str) -> String {
+    static DISC_SUFFIX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let suffix = DISC_SUFFIX.get_or_init(|| {
+        Regex::new(r"(?i)(?:\s*\[\s*(?:disc|disk|cd)\s*\d+\s*\]|\s*\(\s*(?:disc|disk|cd)\s*\d+\s*\)|\s+(?:disc|disk|cd)\s*\d+)\s*$")
+            .expect("valid album disc suffix regex")
+    });
+    let key = match_key(&suffix.replace(value.trim(), ""));
+    if matches!(
+        key.as_str(),
+        "unknown" | "unknownalbum" | "未知专辑" | "未知專輯"
+    ) {
+        String::new()
+    } else {
+        key
+    }
+}
+
+/// 搜索目标：常规路径核对曲名与艺术家，兜底路径核对曲名与专辑。
 ///
 /// 此前直接取搜索结果里第一个有图的——曲名常见、或第一条是翻唱 / 合辑 / 完全不相干的
 /// 结果时（iTunes 默认商店对中文关键词经常如此），别的专辑的封面就被写进了曲库。
@@ -69,6 +93,7 @@ struct CoverTarget {
     /// 去掉尾部括号段（版本 / 现场后缀）的曲名
     title_base: String,
     artists: Vec<String>,
+    album: String,
 }
 
 impl CoverTarget {
@@ -77,6 +102,7 @@ impl CoverTarget {
             title: match_key(title),
             title_base: match_key(strip_trailing_parens(title)),
             artists: artist_keys(artist).collect(),
+            album: String::new(),
         }
     }
 
@@ -116,6 +142,31 @@ impl CoverTarget {
             0
         }
     }
+
+    fn result_rank(
+        &self,
+        title: &str,
+        artists: &[&str],
+        album: Option<&str>,
+        matching: CoverMatch,
+    ) -> u8 {
+        match matching {
+            CoverMatch::Artist => self.rank(title, artists),
+            // 作曲团队与平台歌手署名不同的原声碟：必须曲名、专辑都相同。
+            // 此路径不去掉曲名版本后缀，避免将现场版 / 翻唱当成原曲。
+            CoverMatch::Album => {
+                if !self.title.is_empty()
+                    && !self.album.is_empty()
+                    && match_key(title) == self.title
+                    && album.is_some_and(|album| album_key(album) == self.album)
+                {
+                    2
+                } else {
+                    0
+                }
+            }
+        }
+    }
 }
 
 /// 匹配档次高的在前，同档保持接口返回的顺序；同一张图只留一次，
@@ -135,7 +186,7 @@ fn ordered_cover_urls(mut ranked: Vec<(u8, String)>) -> Vec<String> {
 }
 
 /// QQ 搜索结果里与目标曲目相符、而且带专辑 ID 的条目 → 500x500 专辑封面地址。
-fn qq_cover_urls(search: &Value, target: &CoverTarget) -> Vec<String> {
+fn qq_cover_urls(search: &Value, target: &CoverTarget, matching: CoverMatch) -> Vec<String> {
     let songs = search
         .get("data")
         .and_then(|value| value.get("song"))
@@ -163,7 +214,8 @@ fn qq_cover_urls(search: &Value, target: &CoverTarget) -> Vec<String> {
                 .flatten()
                 .filter_map(|singer| singer.get("name").and_then(Value::as_str))
                 .collect();
-            let rank = target.rank(title, &singers);
+            let album = song.get("albumname").and_then(Value::as_str);
+            let rank = target.result_rank(title, &singers, album, matching);
             (rank > 0).then(|| {
                 (
                     rank,
@@ -176,7 +228,7 @@ fn qq_cover_urls(search: &Value, target: &CoverTarget) -> Vec<String> {
 }
 
 /// iTunes 搜索结果里与目标曲目相符的条目 → 600x600 封面地址。
-fn itunes_cover_urls(search: &Value, target: &CoverTarget) -> Vec<String> {
+fn itunes_cover_urls(search: &Value, target: &CoverTarget, matching: CoverMatch) -> Vec<String> {
     let results = search.get("results").and_then(Value::as_array);
     let ranked = results
         .into_iter()
@@ -185,7 +237,8 @@ fn itunes_cover_urls(search: &Value, target: &CoverTarget) -> Vec<String> {
             let artwork = item.get("artworkUrl100").and_then(Value::as_str)?;
             let title = item.get("trackName").and_then(Value::as_str)?;
             let artist = item.get("artistName").and_then(Value::as_str);
-            let rank = target.rank(title, artist.as_slice());
+            let album = item.get("collectionName").and_then(Value::as_str);
+            let rank = target.result_rank(title, artist.as_slice(), album, matching);
             (rank > 0).then(|| (rank, artwork.replace("100x100", "600x600")))
         })
         .collect();
@@ -194,7 +247,8 @@ fn itunes_cover_urls(search: &Value, target: &CoverTarget) -> Vec<String> {
 
 /// 为无内嵌封面的曲目在线匹配专辑封面。
 /// 源：QQ 音乐搜索（albummid → y.gtimg.cn 封面，大陆连通性好）优先，
-/// iTunes Search 兜底。只采用曲名（和艺术家）与这首曲目对得上的搜索结果（NET-01）；
+/// iTunes Search 兜底。先核对曲名与艺术家；未命中时扩大曲名搜索范围，
+/// 使用曲库里的专辑信息核对曲名与专辑，兼容作曲团队 / 歌手署名不同的原声碟。
 /// 下载字节经图片魔数校验后按内容哈希落盘 covers 目录，持锁更新曲库并返回新封面路径。
 #[tauri::command]
 pub async fn fetch_online_cover(
@@ -211,25 +265,44 @@ pub async fn fetch_online_cover(
         return Err(IpcError::invalid_input("missing track title"));
     }
 
-    let target = CoverTarget::new(&title, &artist);
+    let mut target = CoverTarget::new(&title, &artist);
     let client = online_lyrics_client().map_err(IpcError::network)?;
     // F-04：搜索接口与图床是两套 host 白名单，图片下载走单独的受限 client
     let image_client = cover_image_client().map_err(IpcError::network)?;
     // M-12：区分“源访问失败”与“确实没有”——QQ 优先，失败或无图再走 iTunes
-    let mut source_failed = false;
-    let qq = fetch_qq_cover_bytes(&client, &image_client, &query, &target).await;
-    let image = match qq {
+    let primary =
+        fetch_cover_bytes(&client, &image_client, &query, &target, CoverMatch::Artist).await;
+    let mut source_failed = primary.is_err();
+    let image = match primary {
         Ok(Some(bytes)) => Some(bytes),
-        outcome => {
-            if outcome.is_err() {
-                source_failed = true;
-            }
-            match fetch_itunes_cover_bytes(&client, &image_client, &query, &target).await {
-                Ok(bytes) => bytes,
-                Err(()) => {
-                    source_failed = true;
-                    None
-                }
+        _ => {
+            // 只在常规搜索未命中时读专辑；只克隆一个字段，不克隆整首歌词。
+            let app_for_read = app.clone();
+            let lookup_id = track_id.clone();
+            let album = tauri::async_runtime::spawn_blocking(move || -> IpcResult<String> {
+                let snapshot = read_library_snapshot(&app_for_read)?;
+                let track = snapshot.get(&lookup_id).ok_or_else(|| {
+                    IpcError::not_found("track was not found in the library cache")
+                })?;
+                Ok(track.album.clone())
+            })
+            .await
+            .map_err(|err| IpcError::from(format!("cover album lookup task panicked: {err}")))??;
+            target.album = album_key(&album);
+            if target.album.is_empty() {
+                None
+            } else {
+                // 不带本地作曲团队署名搜索，候选仍须曲名和专辑完全相符。
+                let fallback = fetch_cover_bytes(
+                    &client,
+                    &image_client,
+                    title.trim(),
+                    &target,
+                    CoverMatch::Album,
+                )
+                .await;
+                source_failed |= fallback.is_err();
+                fallback.ok().flatten()
             }
         }
     };
@@ -270,6 +343,26 @@ pub async fn fetch_online_cover(
     Ok(cover)
 }
 
+/// 每轮先 QQ 后 iTunes；任一源失败且最终无图时保留网络错误信息。
+async fn fetch_cover_bytes(
+    client: &Client,
+    image_client: &Client,
+    query: &str,
+    target: &CoverTarget,
+    matching: CoverMatch,
+) -> Result<Option<Vec<u8>>, ()> {
+    let qq = fetch_qq_cover_bytes(client, image_client, query, target, matching).await;
+    let qq_failed = qq.is_err();
+    if let Ok(Some(bytes)) = qq {
+        return Ok(Some(bytes));
+    }
+    match fetch_itunes_cover_bytes(client, image_client, query, target, matching).await {
+        Ok(Some(bytes)) => Ok(Some(bytes)),
+        Ok(None) if !qq_failed => Ok(None),
+        _ => Err(()),
+    }
+}
+
 /// QQ 音乐搜索 → 与目标曲目相符的结果 → 500x500 专辑封面。
 /// Err(()) = 搜索请求失败（网络/解析）；Ok(None) = 接口正常但没匹配到封面。
 async fn fetch_qq_cover_bytes(
@@ -277,13 +370,18 @@ async fn fetch_qq_cover_bytes(
     image_client: &Client,
     query: &str,
     target: &CoverTarget,
+    matching: CoverMatch,
 ) -> Result<Option<Vec<u8>>, ()> {
+    let limit = match matching {
+        CoverMatch::Artist => "5",
+        CoverMatch::Album => "20",
+    };
     let search = client
         .get("https://c.y.qq.com/soso/fcgi-bin/client_search_cp")
         .query(&[
             ("format", "json"),
             ("p", "1"),
-            ("n", "5"),
+            ("n", limit),
             ("w", query),
             ("cr", "1"),
         ])
@@ -296,7 +394,7 @@ async fn fetch_qq_cover_bytes(
         .await
         .map_err(|_| ())?;
 
-    for url in qq_cover_urls(&search, target) {
+    for url in qq_cover_urls(&search, target, matching) {
         if let Some(bytes) = download_image(image_client, &url).await {
             return Ok(Some(bytes));
         }
@@ -311,14 +409,19 @@ async fn fetch_itunes_cover_bytes(
     image_client: &Client,
     query: &str,
     target: &CoverTarget,
+    matching: CoverMatch,
 ) -> Result<Option<Vec<u8>>, ()> {
+    let limit = match matching {
+        CoverMatch::Artist => "3",
+        CoverMatch::Album => "20",
+    };
     let search = client
         .get("https://itunes.apple.com/search")
         .query(&[
             ("term", query),
             ("media", "music"),
             ("entity", "song"),
-            ("limit", "3"),
+            ("limit", limit),
         ])
         .send()
         .await
@@ -329,7 +432,7 @@ async fn fetch_itunes_cover_bytes(
         .await
         .map_err(|_| ())?;
 
-    for url in itunes_cover_urls(&search, target) {
+    for url in itunes_cover_urls(&search, target, matching) {
         if let Some(bytes) = download_image(image_client, &url).await {
             return Ok(Some(bytes));
         }
@@ -353,9 +456,8 @@ async fn download_image(client: &Client, url: &str) -> Option<Vec<u8>> {
     let bytes = read_bytes_capped(response, MAX_ONLINE_COVER_BYTES as u64)
         .await
         .ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
+    // 非图片响应不能占用一个命中：继续尝试后续候选或专辑兜底。
+    cover_image_extension(None, &bytes)?;
     Some(bytes)
 }
 
@@ -387,7 +489,11 @@ mod tests {
     #[test]
     fn qq_results_must_match_title_and_artist() {
         // NET-01：此前取第一个带 albummid 的——这里就是现场专辑，而不是原专辑
-        let urls = qq_cover_urls(&qq_search(), &CoverTarget::new("晴天", "周杰伦"));
+        let urls = qq_cover_urls(
+            &qq_search(),
+            &CoverTarget::new("晴天", "周杰伦"),
+            CoverMatch::Artist,
+        );
         assert_eq!(urls, [QQ_ALBUM, QQ_LIVE], "曲名完全相同的排在带后缀的前面");
         // 串烧（标题里含着曲名）与别人的翻唱都不采用
         assert!(urls
@@ -395,12 +501,26 @@ mod tests {
             .all(|url| !url.contains("medley") && !url.contains("cover")));
 
         // 曲库里的就是现场版：现场专辑排前，原版排后
-        let live = qq_cover_urls(&qq_search(), &CoverTarget::new("晴天 (Live)", "周杰伦"));
+        let live = qq_cover_urls(
+            &qq_search(),
+            &CoverTarget::new("晴天 (Live)", "周杰伦"),
+            CoverMatch::Artist,
+        );
         assert_eq!(live, [QQ_LIVE, QQ_ALBUM]);
 
         // 对不上 → 一张都不要（宁可没有封面，也不写进别人的专辑图）
-        assert!(qq_cover_urls(&qq_search(), &CoverTarget::new("晴天", "孙燕姿")).is_empty());
-        assert!(qq_cover_urls(&qq_search(), &CoverTarget::new("阴天", "周杰伦")).is_empty());
+        assert!(qq_cover_urls(
+            &qq_search(),
+            &CoverTarget::new("晴天", "孙燕姿"),
+            CoverMatch::Artist
+        )
+        .is_empty());
+        assert!(qq_cover_urls(
+            &qq_search(),
+            &CoverTarget::new("阴天", "周杰伦"),
+            CoverMatch::Artist
+        )
+        .is_empty());
     }
 
     #[test]
@@ -451,7 +571,7 @@ mod tests {
               "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/b/100x100bb.jpg" },
         ] });
         let target = CoverTarget::new("晴天", "周杰伦");
-        assert!(itunes_cover_urls(&unrelated, &target).is_empty());
+        assert!(itunes_cover_urls(&unrelated, &target, CoverMatch::Artist).is_empty());
 
         let matching = json!({ "results": [
             { "trackName": "晴天 (Live)", "artistName": "周杰倫",
@@ -461,15 +581,18 @@ mod tests {
             { "trackName": "晴天", "artistName": "周杰倫" },
         ] });
         assert_eq!(
-            itunes_cover_urls(&matching, &target),
+            itunes_cover_urls(&matching, &target, CoverMatch::Artist),
             [
                 "https://is1-ssl.mzstatic.com/image/thumb/album/600x600bb.jpg",
                 "https://is1-ssl.mzstatic.com/image/thumb/live/600x600bb.jpg",
             ]
         );
         // 响应结构不对时没有候选，不 panic
-        assert!(itunes_cover_urls(&json!({ "results": "oops" }), &target).is_empty());
-        assert!(qq_cover_urls(&json!({ "data": null }), &target).is_empty());
+        assert!(
+            itunes_cover_urls(&json!({ "results": "oops" }), &target, CoverMatch::Artist)
+                .is_empty()
+        );
+        assert!(qq_cover_urls(&json!({ "data": null }), &target, CoverMatch::Artist).is_empty());
     }
 
     #[test]
@@ -479,7 +602,7 @@ mod tests {
         many.extend((1..10).map(|index| song(&format!("mid{index:03}"))));
         let search = json!({ "data": { "song": { "list": many } } });
         let target = CoverTarget::new("晴天", "周杰伦");
-        let urls = qq_cover_urls(&search, &target);
+        let urls = qq_cover_urls(&search, &target, CoverMatch::Artist);
         assert_eq!(urls.len(), MAX_COVER_DOWNLOAD_ATTEMPTS);
         assert!(urls[0].ends_with("M000mid000.jpg"), "{urls:?}");
         assert!(urls[1].ends_with("M000mid001.jpg"), "同一张专辑只试一次");
@@ -490,8 +613,141 @@ mod tests {
             "../../x", "abc/def", "abc?x=1", "abc def", "abc.jpg#", &too_long,
         ] {
             let search = json!({ "data": { "song": { "list": [song(bad)] } } });
-            assert!(qq_cover_urls(&search, &target).is_empty(), "{bad}");
+            assert!(
+                qq_cover_urls(&search, &target, CoverMatch::Artist).is_empty(),
+                "{bad}"
+            );
         }
+    }
+
+    #[test]
+    fn album_key_ignores_disc_numbers_but_preserves_versions() {
+        let base = album_key("Angel Beats! Original Soundtrack");
+        for album in [
+            "Angel Beats! ORIGINAL SOUNDTRACK [Disc 1]",
+            "Angel Beats! Original Soundtrack (CD 2)",
+            "Angel Beats! Original Soundtrack Disc 3",
+            "Angel Beats! Original Soundtrack [disk4]  ",
+        ] {
+            assert_eq!(album_key(album), base, "{album}");
+        }
+        assert_eq!(album_key("葉惠美 [Disc 1]"), album_key("叶惠美"));
+        assert_ne!(album_key("Angel Beats! Original Soundtrack (Deluxe)"), base);
+        assert_ne!(album_key("Angel Beats! Original Soundtrack (Live)"), base);
+        assert_eq!(album_key("ACDC1"), "acdc1", "专辑名中间的 CD 不当成碟号");
+        for unknown in ["", "Unknown", "Unknown Album", "未知专辑", "未知專輯"] {
+            assert!(album_key(unknown).is_empty(), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn album_fallback_requires_exact_title_and_album() {
+        let mut target = CoverTarget::new("My Soul, Your Beats!", "ANANT-GARDE EYES");
+        target.album = album_key("Angel Beats! ORIGINAL SOUNDTRACK [Disc 1]");
+        let album = Some("Angel Beats! Original Soundtrack");
+        let rank = |title, album| target.result_rank(title, &["Lia"], album, CoverMatch::Album);
+        assert_eq!(rank("My Soul,Your Beats!", album), 2);
+        assert_eq!(rank("My Soul, Your Beats! (Live)", album), 0);
+        assert_eq!(rank("My Soul, Your Beats! (Cover)", album), 0);
+        assert_eq!(rank("My Soul, Your Beats! + Brave Song", album), 0);
+        assert_eq!(rank("Brave Song", album), 0);
+        assert_eq!(
+            rank(
+                "My Soul, Your Beats!",
+                Some("My Soul, Your Beats!/Brave Song")
+            ),
+            0
+        );
+        assert_eq!(rank("My Soul, Your Beats!", None), 0);
+        assert_eq!(rank("My Soul, Your Beats!", Some("")), 0);
+        assert_eq!(
+            target.result_rank("My Soul, Your Beats!", &["Lia"], album, CoverMatch::Artist),
+            0,
+            "常规路径仍核对艺术家"
+        );
+        target.album.clear();
+        assert_eq!(
+            target.result_rank(
+                "My Soul, Your Beats!",
+                &["Lia"],
+                Some(""),
+                CoverMatch::Album
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn itunes_album_fallback_finds_soundtrack_after_covers_and_singles() {
+        // 2026-12-06 实测：原声碟排在多条翻唱 / 单曲之后，平台署名与 WAV 标签不同。
+        let search = json!({ "results": [
+            { "trackName": "My Soul, Your Beats (From Angel Beats) [Cover]", "artistName": "Miura Jam",
+              "collectionName": "Cover - Single", "artworkUrl100": "https://is1-ssl.mzstatic.com/cover/100x100bb.jpg" },
+            { "trackName": "My Soul, Your Beats!", "artistName": "CeLilly",
+              "collectionName": "My Soul, Your Beats! - Single", "artworkUrl100": "https://is1-ssl.mzstatic.com/single/100x100bb.jpg" },
+            { "trackName": "My Soul, Your Beats!", "artistName": "Lia & VISUAL ARTS / Key",
+              "collectionName": "Angel Beats! Original Soundtrack", "artworkUrl100": "https://is1-ssl.mzstatic.com/ost/100x100bb.jpg" },
+            { "trackName": "My Soul, Your Beats!", "artistName": "Lia & VISUAL ARTS / Key",
+              "collectionName": "Angel Beats! Op&Ed, My Soul,Your Beats! / Brave Song - EP", "artworkUrl100": "https://is1-ssl.mzstatic.com/ep/100x100bb.jpg" },
+        ] });
+        let mut target = CoverTarget::new("My Soul, Your Beats!", "ANANT-GARDE EYES");
+        target.album = album_key("Angel Beats! ORIGINAL SOUNDTRACK [Disc 1]");
+        assert!(itunes_cover_urls(&search, &target, CoverMatch::Artist).is_empty());
+        assert_eq!(
+            itunes_cover_urls(&search, &target, CoverMatch::Album),
+            ["https://is1-ssl.mzstatic.com/ost/600x600bb.jpg"]
+        );
+    }
+
+    #[test]
+    fn qq_album_fallback_checks_album_name_and_keeps_url_limits() {
+        let song = |title: &str, album: &str, mid: &str| {
+            json!({
+                "songname": title, "albumname": album, "albummid": mid,
+                "singer": [{ "name": "Lia" }]
+            })
+        };
+        let title = "My Soul, Your Beats!";
+        let album = "Angel Beats! Original Soundtrack";
+        let mut songs = vec![
+            song(title, "My Soul, Your Beats!/Brave Song", "single"),
+            song("Brave Song", album, "otherSong"),
+            song(title, album, "../../bad"),
+            song(title, "", "missingAlbum"),
+            song(title, album, "ost000"),
+            song(title, album, "ost000"),
+        ];
+        songs.extend((1..5).map(|i| song(title, album, &format!("ost{i:03}"))));
+        let search = json!({ "data": { "song": { "list": songs } } });
+        let mut target = CoverTarget::new(title, "ANANT-GARDE EYES");
+        target.album = album_key("Angel Beats! ORIGINAL SOUNDTRACK [Disc 1]");
+        assert!(qq_cover_urls(&search, &target, CoverMatch::Artist).is_empty());
+        let urls = qq_cover_urls(&search, &target, CoverMatch::Album);
+        assert_eq!(urls.len(), MAX_COVER_DOWNLOAD_ATTEMPTS);
+        for (i, url) in urls.iter().enumerate() {
+            assert!(url.ends_with(&format!("M000ost{i:03}.jpg")), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "访问 QQ / iTunes 实际搜索与图床；默认测试使用离线响应夹具"]
+    async fn live_album_fallback_downloads_angel_beats_soundtrack() {
+        let mut target = CoverTarget::new("My Soul, Your Beats!", "ANANT-GARDE EYES");
+        target.album = album_key("Angel Beats! ORIGINAL SOUNDTRACK [Disc 1]");
+        let client = online_lyrics_client().expect("search client");
+        let image_client = cover_image_client().expect("image client");
+        let bytes = fetch_cover_bytes(
+            &client,
+            &image_client,
+            "My Soul, Your Beats!",
+            &target,
+            CoverMatch::Album,
+        )
+        .await
+        .expect("封面搜索源可访问")
+        .expect("应命中曲名与专辑相同的原声碟封面");
+        assert!(cover_image_extension(None, &bytes).is_some());
+        assert!(bytes.len() <= MAX_ONLINE_COVER_BYTES);
     }
 
     #[test]
