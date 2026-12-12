@@ -8,6 +8,155 @@ use std::fs;
 
 mod deletion_tests;
 
+fn import_batch(
+    cached: Vec<ImportedTrack>,
+    incoming: &[ImportedTrack],
+) -> (Vec<ImportedTrack>, Vec<ImportedTrack>) {
+    let mut keys = super::track_merge::ImportKeys::default();
+    keys.prepare(&cached, incoming);
+    super::track_merge::merge_import_batch(cached, incoming, &keys)
+}
+
+fn merge_cached_tracks(
+    cached: Vec<ImportedTrack>,
+    incoming: &[ImportedTrack],
+) -> Vec<ImportedTrack> {
+    import_batch(cached, incoming).0
+}
+
+#[test]
+fn fingerprint_and_spec_only_writes_survive_cold_load_and_summary() {
+    use super::snapshot::{LibrarySnapshot, PlaylistSnapshot};
+    let dir = TestLibraryDir::new();
+    let mut tracks = vec![test_imported_track("local-original", "old.wav", "Original")];
+    dir.storage().save(&tracks, None).unwrap();
+    let before = dir.storage().load().unwrap();
+    tracks[0].content_fingerprint = Some("hash".into());
+    let stats = dir.storage().save(&tracks, Some(&before)).unwrap();
+    assert!(stats.metadata_bytes > 0);
+    assert_eq!(stats.lyrics_bytes, 0);
+    let before = dir.storage().load().unwrap();
+    assert_eq!(before, tracks);
+    tracks[0].audio_spec = Some(AudioSpec {
+        sample_rate: Some(96_000),
+        size_bytes: 123,
+        ..Default::default()
+    });
+    let stats = dir.storage().save(&tracks, Some(&before)).unwrap();
+    assert!(stats.metadata_bytes > 0);
+    assert_eq!(stats.lyrics_bytes, 0);
+    let loaded = dir.storage().load().unwrap();
+    assert_eq!(loaded, tracks);
+    assert!(!needs_backfill(&loaded[0]));
+    assert_eq!(
+        dir.storage()
+            .save(&tracks, Some(&loaded))
+            .unwrap()
+            .metadata_bytes,
+        0
+    );
+    let summary = PlaylistSnapshot {
+        snapshot: std::sync::Arc::new(LibrarySnapshot::new(loaded)),
+        include_lyrics: false,
+    };
+    assert_eq!(
+        serde_json::to_value(summary).unwrap(),
+        serde_json::to_value(tracks).unwrap()
+    );
+}
+
+#[test]
+fn cold_reimport_renamed_file_returns_only_final_path_and_pinned_lyrics() {
+    let dir = TestLibraryDir::new();
+    let old = dir.0.join("old.wav");
+    let new = dir.0.join("new.wav");
+    fs::write(&old, b"audio bytes").unwrap();
+    let mut track = track_from_path(&old, None).unwrap();
+    track.lyrics.lines.push(LyricLine::new(1000, "pinned"));
+    track.lyrics.source.pinned = true;
+    dir.storage().save(&[track.clone()], None).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let incoming = track_from_path(&new, None).unwrap();
+    let cached = dir.storage().load().unwrap();
+    let (merged, returned) = import_batch(cached.clone(), std::slice::from_ref(&incoming));
+    assert_eq!(merged, returned);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].path, incoming.path);
+    assert_eq!(merged[0].lyrics, track.lyrics);
+    dir.storage().save(&merged, Some(&cached)).unwrap();
+    assert_eq!(dir.storage().load().unwrap(), returned);
+    // 0.6.8 的旧快照缺失指纹，但 ID 含有原始 SHA-256。
+    track.content_fingerprint = None;
+    track.audio_spec = None;
+    assert_eq!(import_batch(vec![track], &[incoming]).0, merged);
+}
+
+#[test]
+fn replaced_path_and_original_content_get_distinct_stable_ids_in_either_order() {
+    let mut old = test_imported_track("local-a", "a.flac", "A");
+    old.content_fingerprint = Some("a".into());
+    let mut original = old.clone();
+    original.path = "moved.flac".into();
+    let mut replacement = test_imported_track("local-b", "a.flac", "B");
+    replacement.content_fingerprint = Some("b".into());
+    for incoming in [
+        vec![original.clone(), replacement.clone()],
+        vec![replacement.clone(), original.clone()],
+    ] {
+        let (merged, returned) = import_batch(vec![old.clone()], &incoming);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, "local-a");
+        assert_ne!(merged[0].id, merged[1].id);
+        assert_eq!(returned.len(), 2);
+        assert_eq!(returned[0].path, incoming[0].path);
+        assert_eq!(import_batch(merged.clone(), &incoming).0, merged);
+    }
+    let first = merge_cached_tracks(vec![old.clone()], &[replacement]);
+    let (merged, returned) = import_batch(first, std::slice::from_ref(&original));
+    assert_eq!(returned, merged[1..]);
+    assert_ne!(merged[0].id, returned[0].id);
+    let (merged, returned) = import_batch(vec![], &[old, original]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(returned, merged);
+    assert_eq!(returned[0].path, "moved.flac");
+}
+
+#[test]
+fn legacy_duplicate_ids_do_not_take_an_existing_suffix() {
+    let mut tracks = vec![
+        test_imported_track("local-a", "a.flac", "A"),
+        test_imported_track("local-a", "b.flac", "B"),
+        test_imported_track("local-a-2", "c.flac", "C"),
+    ];
+    assert!(super::track_merge::repair_duplicate_ids(&mut tracks));
+    assert_eq!(tracks[0].id, "local-a");
+    assert_eq!(tracks[1].id, "local-a-3");
+    assert_eq!(tracks[2].id, "local-a-2");
+    assert!(!super::track_merge::repair_duplicate_ids(&mut tracks));
+}
+
+#[test]
+fn remote_cover_batch_updates_shared_urls_and_skips_user_changes() {
+    let mut tracks: Vec<_> = ["url1", "url2", "url1", "manual.jpg"]
+        .into_iter()
+        .map(|cover| {
+            let mut track = test_imported_track("t", "a.wav", "A");
+            track.cover = cover.into();
+            track
+        })
+        .collect();
+    let covers = HashMap::from([
+        ("url1".into(), "1.jpg".into()),
+        ("url2".into(), "2.jpg".into()),
+    ]);
+    assert!(super::remote_covers::apply_covers(&mut tracks, &covers));
+    assert_eq!(
+        tracks.iter().map(|t| t.cover.as_str()).collect::<Vec<_>>(),
+        ["1.jpg", "2.jpg", "1.jpg", "manual.jpg"]
+    );
+    assert!(!super::remote_covers::apply_covers(&mut tracks, &covers));
+}
+
 #[test]
 fn reimport_renamed_local_track_keeps_existing_id_and_raw_spec() {
     let mut old = test_imported_track("local-legacy", "C:/old.wav", "A");
@@ -1232,7 +1381,7 @@ fn imported_tracks_from_cache_returns_preserved_lyrics() {
     );
     let imported = vec![test_imported_track("new", "C:/Music/a.flac", "Updated")];
 
-    let returned = imported_tracks_from_cache(&[cached_track], &imported);
+    let (_, returned) = import_batch(vec![cached_track], &imported);
 
     assert_eq!(returned.len(), 1);
     assert_eq!(returned[0].id, "new");

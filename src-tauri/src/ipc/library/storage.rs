@@ -1,7 +1,7 @@
 //! 元数据与歌词用不可变文件保存，最后一次原子替换清单才代表提交成功。
 //! 保留上一份清单及其文件；旧版 library-cache.json / library-lyrics.json 保留作迁移备份。
 
-use super::types::{ImportedTrack, LyricDocument, EMPTY_LYRICS};
+use super::types::{AudioSpec, ImportedTrack, LyricDocument, EMPTY_LYRICS};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -44,6 +44,10 @@ fn unique_suffix() -> String {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TrackMetadata<'a> {
     id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_fingerprint: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_spec: Option<&'a AudioSpec>,
     title: &'a str,
     artist: &'a str,
     album: &'a str,
@@ -76,6 +80,8 @@ impl<'a> From<&'a ImportedTrack> for TrackMetadata<'a> {
     fn from(track: &'a ImportedTrack) -> Self {
         Self {
             id: &track.id,
+            content_fingerprint: track.content_fingerprint.as_deref(),
+            audio_spec: track.audio_spec.as_ref(),
             title: &track.title,
             artist: &track.artist,
             album: &track.album,

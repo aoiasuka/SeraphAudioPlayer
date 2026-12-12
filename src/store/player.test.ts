@@ -473,7 +473,8 @@ describe("player store startup and persistence", () => {
       lookupKeys: ["ncm-lyrics/65923804"],
     });
     expect(await usePlayerStore.getState().findLocalLyricsForTrack(track)).toBe(true);
-    const updated = usePlayerStore.getState().playlist[0]!;
+    expect(usePlayerStore.getState().playlist[0]).toBe(track);
+    const updated = usePlayerStore.getState().currentTrack()!;
     expect(updated.lyrics).toEqual(found);
     expect(updated.lyricsLoaded).toBe(true);
     expect(updated.lyrics.source.lookupKeys).toEqual(["ncm-lyrics/65923804"]);
@@ -687,6 +688,54 @@ describe("player store track deletion", () => {
 describe("player store library normalization (发现1/9)", () => {
   beforeEach(() => {
     invokeMock.mockImplementation(async () => undefined);
+  });
+
+  it("改名重导并刷新后仅保留最新路径，收藏和当前曲目仍对应旧 ID", async () => {
+    const original = testTrack({ id: "local-same", path: "D:/Music/old.flac" });
+    const moved = { ...original, path: "D:/Music/new.flac" };
+    const other = testTrack({ id: "local-other", path: "D:/Music/BV1AbCdEfG12-1.flac" });
+    const another = { ...other, id: "local-third", path: "D:/Music/BV1AbCdEfG12-2.flac" };
+    usePlayerStore.setState({
+      playlist: [other, original, { ...original }, another], currentTrackIndex: 2,
+      liked: { [original.id]: true }, likedAt: { [original.id]: 42 },
+    });
+    invokeMock.mockResolvedValueOnce([moved, moved]);
+    await usePlayerStore.getState().importLocalTracks([moved.path]);
+    expect(usePlayerStore.getState().playlist.map(t => t.path)).toEqual([other.path, moved.path, another.path]);
+    invokeMock.mockResolvedValueOnce([other, moved, another]);
+    await usePlayerStore.getState().loadBackendLibrary();
+    const state = usePlayerStore.getState();
+    expect(state.playlist.map(t => t.path)).toEqual([other.path, moved.path, another.path]);
+    expect(state.currentTrack()?.path).toBe(moved.path);
+    expect(state.liked[original.id]).toBe(true);
+    expect(state.likedAt[original.id]).toBe(42);
+  });
+
+  it("启动期间改名重导，迟到的旧摘要不会回滚路径或丢失其他曲目", async () => {
+    const original = testTrack({ id: "local-a", path: "D:/old.flac" });
+    const moved = { ...original, path: "D:/new.flac" };
+    const other = testTrack({ id: "local-b", path: "D:/other.flac" });
+    usePlayerStore.setState({ playlist: [], currentTrackIndex: 0, liked: {} });
+    let finish!: (tracks: Track[]) => void;
+    invokeMock.mockReturnValueOnce(new Promise<Track[]>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce([moved]).mockResolvedValueOnce([moved, other]);
+    const loading = usePlayerStore.getState().loadBackendLibrary();
+    await usePlayerStore.getState().importLocalTracks([moved.path]);
+    finish([original, other]);
+    await loading;
+    expect(usePlayerStore.getState().playlist.map(t => t.path)).toEqual([moved.path, other.path]);
+  });
+
+  it("只刷新后端摘要也能按 ID 修复旧路径，并保留不同 ID 的原始内容", async () => {
+    const original = testTrack({ id: "local-a", path: "D:/old.flac" });
+    const moved = { ...original, path: "D:/new.flac" };
+    const replacement = { ...original, id: "local-a-2" };
+    usePlayerStore.setState({ playlist: [original], currentTrackIndex: 0, liked: {} });
+    invokeMock.mockResolvedValueOnce([replacement, moved]);
+    await usePlayerStore.getState().loadBackendLibrary();
+    const state = usePlayerStore.getState();
+    expect(state.playlist.map(t => [t.id, t.path])).toEqual([[original.id, moved.path], [replacement.id, original.path]]);
+    expect(state.currentTrack()?.id).toBe(original.id);
   });
 
   it("keeps the persisted index untouched when the playlist is still empty", () => {

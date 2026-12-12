@@ -5,7 +5,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const warmups = 5;
@@ -16,16 +16,28 @@ let checksum = 0;
 async function loadSource(file, stubInvoke = false) {
   const source = fs.readFileSync(path.join(root, file), "utf8");
   sourceHashes[file] = createHash("sha256").update(source).digest("hex");
-  let js = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  if (stubInvoke) {
-    const declaration = 'import { invoke } from "@/lib/tauri";';
-    if (js.split(declaration).length !== 2) throw new Error("请同步更新基准的 IPC 适配入口");
-    js = js.replace(declaration,
-      "let invoke; export function setBenchmarkInvoke(callback) { invoke = callback; }");
-  }
-  return import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
+  const { outputFiles } = await build({
+    absWorkingDir: root, bundle: true, write: false, format: "esm", platform: "node",
+    stdin: {
+      contents: `export * from "./${file}";` +
+        (stubInvoke ? 'export { setBenchmarkInvoke } from "@/lib/tauri";' : ""),
+      resolveDir: root,
+    },
+    plugins: stubInvoke ? [{
+      name: "benchmark-ipc",
+      setup(builder) {
+        builder.onResolve({ filter: /^@\/lib\/tauri$/ }, () => ({ path: "ipc", namespace: "benchmark" }));
+        builder.onLoad({ filter: /.*/, namespace: "benchmark" }, () => ({
+          contents: `
+            export let invoke;
+            export function setBenchmarkInvoke(callback) { invoke = callback; }
+            export function normalizeIpcError(error) { return { code: error?.code ?? error }; }
+          `,
+        }));
+      },
+    }] : [],
+  });
+  return import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 }
 
 function summarize(durations) {
@@ -97,6 +109,7 @@ function buildAssets() {
 }
 
 const { filterAndSortTracks } = await loadSource("src/components/pages/main-pages/trackFilters.ts");
+const { cacheTrackLyrics } = await loadSource("src/store/player/lyricsCache.ts");
 const queue = await loadSource("src/store/player/queueSync.ts", true);
 let state;
 let serialized = "";
@@ -143,13 +156,22 @@ for (const size of [1000, 10000, 50000]) {
     const currentTrackIndex = (index + 1) % size;
     state = { ...state, currentTrackIndex, recentTrackIds: [playlist[currentTrackIndex].id] };
   }, sync), false);
+  let cache = new Map();
+  const sorted = filterAndSortTracks(playlist, "", "title");
+  const lyricsUpdate = measure(() => {}, () => {
+    const track = playlist[cache.size % size];
+    cache = cacheTrackLyrics(cache, track, { lines: [{ startMs: 1000, text: "歌词" }] });
+    const after = filterAndSortTracks(playlist, "", "title");
+    if (after !== sorted) throw new Error("加载歌词后排序缓存失效");
+    return after;
+  });
   const lyricsQueue = payload(await measureAsync((index) => {
-    // store 的不可变数组更新在计时外；计时包括生产代码的队列内容复核。
+    // 额外覆盖旧版整表替换时的队列内容复核。
     const next = state.playlist.slice();
-    next[index % size] = { ...next[index % size], lyricsLoaded: true, lyrics: [{ time: 1, text: "歌词 " + index }] };
+    next[index % size] = { ...next[index % size], lyricsLoaded: true, lyrics: { lines: [{ startMs: 1000, text: "歌词 " + index }] } };
     state = { ...state, playlist: next };
   }, sync), false);
-  results.push({ tracks: size, coldTitleQuery, hotDefaultQuery, hotTitleQuery, fullQueue, incrementalQueue, lyricsQueue });
+  results.push({ tracks: size, coldTitleQuery, hotDefaultQuery, hotTitleQuery, fullQueue, incrementalQueue, lyricsUpdate, lyricsQueue });
 }
 
 const report = {
@@ -159,6 +181,7 @@ const report = {
   notes: [
     "首次排序每轮使用全新曲目引用，合成数据创建不计时；连续查询保留同一不可变曲库版本。",
     "队列计时包含生产同步函数和 JSON 编码；不含 store 更新、WebView IPC、Rust 反序列化或声卡。",
+    "lyricsUpdate 测量单曲歌词缓存更新并复用标题排序，lyricsQueue 另测旧版整表替换的兼容路径。",
     "全量场景每轮清除确认状态并使用新数组；增量和歌词场景保留已确认版本。",
     "资源为最近一次 dist/assets 构建的未压缩字节数，不代表启动下载量或安装包体积。",
   ],

@@ -9,6 +9,7 @@ import { usePlayerEvents } from "@/hooks/usePlayerEvents";
 import { bumpPlayEpoch } from "@/store/player/playEpoch";
 import { resetNextIndexCache, seekGuard, withRecentTrack } from "@/store/player/playbackActions";
 import { syncPlaybackQueue } from "@/store/player/queueSync";
+import { cacheTrackLyrics } from "@/store/player/lyricsCache";
 
 /** device_lost 之后多久内的 "device lost: …" 通用错误视为同一次故障。 */
 const DEVICE_LOST_ERROR_WINDOW_MS = 2000;
@@ -35,24 +36,25 @@ export function usePlayback() {
   const shuffleMode = usePlayerStore((s) => s.shuffleMode);
   const loopMode = usePlayerStore((s) => s.loopMode);
   const playScope = usePlayerStore((s) => s.playScope);
-  const currentTrack = playlist[currentTrackIndex];
+  const currentTrack = usePlayerStore((s) => s.currentTrack());
 
   useEffect(() => {
     if (!isTauriRuntime() || !currentTrack || currentTrack.lyricsLoaded !== false) return;
     let disposed = false;
     void invoke<Track | null>("get_track_info", { trackId: currentTrack.id }).then((details) => {
-      if (disposed || !details || details.id !== currentTrack.id) return;
+      if (disposed || !details || details.id !== currentTrack.id ||
+          usePlayerStore.getState().currentTrack() !== currentTrack) return;
       usePlayerStore.setState((state) => {
         // 同一曲目也可能已替换歌词；只合并本次请求看到的不可变记录。
-        if (state.currentTrack() !== currentTrack) return {};
-        return { playlist: state.playlist.map((track) => track === currentTrack
-          ? { ...track, lyrics: details.lyrics ?? emptyLyricDocument(), lyricsLoaded: true } : track) };
+        const summary = state.playlist[state.currentTrackIndex]!;
+        return { lyricsCache: cacheTrackLyrics(state.lyricsCache, summary, details.lyrics ?? emptyLyricDocument()) };
       });
       // 曲库里没歌词 → 到用户的本地歌词目录按「艺术家 - 曲名」找一次（v0.6.0）
       if ((details.lyrics?.lines.length ?? 0) === 0) {
         const state = usePlayerStore.getState();
-        if (state.lyricsFolder && state.currentTrack()?.id === currentTrack.id) {
-          void state.findLocalLyricsForTrack(currentTrack);
+        const loaded = state.currentTrack();
+        if (state.lyricsFolder && loaded?.id === currentTrack.id) {
+          void state.findLocalLyricsForTrack(loaded);
         }
       }
     }).catch((error) => { if (!disposed) console.warn("读取当前曲目歌词失败", error); });
@@ -67,9 +69,10 @@ export function usePlayback() {
     void listen<unknown>("seraph://lyrics-rules-updated", () => {
       if (disposed) return;
       usePlayerStore.setState((state) => {
-        const track = state.currentTrack();
-        if (!track) return {};
-        return { playlist: state.playlist.map((item) => item === track ? { ...item, lyricsLoaded: false } : item) };
+        const track = state.playlist[state.currentTrackIndex];
+        const lyricsCache = new Map<Track, Track>();
+        if (track) lyricsCache.set(track, { ...track, lyricsLoaded: false });
+        return { lyricsCache };
       });
     }).then((fn) => { if (disposed) fn(); else unlisten = fn; }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };

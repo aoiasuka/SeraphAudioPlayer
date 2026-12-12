@@ -176,6 +176,7 @@ export const usePlayerStore = create<PlayerStore>()(
 
       return {
         playlist: [],
+        lyricsCache: new Map(),
         playbackQueuePreview: null,
         playScope: null,
         currentTrackIndex: 0,
@@ -237,7 +238,11 @@ export const usePlayerStore = create<PlayerStore>()(
         loginQr: null,
         isLoginBusy: false,
 
-        currentTrack: () => storeGet().playlist[storeGet().currentTrackIndex] ?? null,
+        currentTrack: () => {
+          const { playlist, currentTrackIndex, lyricsCache } = storeGet();
+          const track = playlist[currentTrackIndex];
+          return track ? lyricsCache.get(track) ?? track : null;
+        },
 
         ...createPlaybackActions(storeSet, storeGet),
         ...createUiActions(storeSet, storeGet),

@@ -8,6 +8,7 @@ import { normalizePath, streamingSourceInput, trackMergeKey } from "./trackIdent
 import type { PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 
 let libraryLoadSequence = 0;
+let localImportRevision = 0;
 
 /** `import_playlist_m3u8` 的返回值。 */
 export interface M3u8ImportResult {
@@ -133,45 +134,31 @@ function dedupeTracksWithLiked(
   return { playlist, liked: nextLiked, likedAt: nextLikedAt };
 }
 
-function mergeTracksByPath(existing: Track[], incoming: Track[]) {
-  const remaining = new Map<string, Track>();
-  for (const track of incoming) {
-    const key = trackMergeKey(track);
-    if (key) remaining.set(key, track);
-  }
-
-  const playlist = existing.map((track) => {
-    const key = trackMergeKey(track);
-    const updated = remaining.get(key);
-    if (!updated) return track;
-    remaining.delete(key);
-    return mergeIncomingTrack(track, updated);
-  });
-
-  return dedupeTracks([...playlist, ...Array.from(remaining.values())]);
-}
-
+/** 优先采用后端确认的 ID。旧记录缺少对应 ID 时才按路径或流媒体来源兼容。 */
 export function mergeTracksByPathWithStats(existing: Track[], incoming: Track[]) {
-  const remaining = new Map<string, Track>();
-  for (const track of incoming) {
-    const key = trackMergeKey(track);
-    if (key) remaining.set(key, track);
+  const remaining = new Map(incoming.map((track) => [track.id, track]));
+  const existingIds = trackIndexById(existing);
+  const fallback = new Map<string, Track>();
+  for (const track of remaining.values()) {
+    if (!existingIds.has(track.id)) fallback.set(trackMergeKey(track), track);
   }
 
   let updatedCount = 0;
-  const playlist = existing.map((track) => {
-    const key = trackMergeKey(track);
-    const updated = remaining.get(key);
-    if (!updated) return track;
-    remaining.delete(key);
+  const playlist: Track[] = [];
+  for (const [index, track] of existing.entries()) {
+    // 旧前端可能把改名前后两个路径都留下，原位保留第一条并使用后端最新路径。
+    if (existingIds.get(track.id) !== index) continue;
+    const updated = remaining.get(track.id) ?? fallback.get(trackMergeKey(track));
+    if (!updated || !remaining.delete(updated.id)) {
+      playlist.push(track);
+      continue;
+    }
     updatedCount += 1;
-    return mergeIncomingTrack(track, updated);
-  });
-  const addedTracks = Array.from(remaining.values());
-
+    playlist.push(mergeIncomingTrack(track, updated));
+  }
   return {
-    playlist: dedupeTracks([...playlist, ...addedTracks]),
-    addedCount: addedTracks.length,
+    playlist: dedupeTracks([...playlist, ...remaining.values()]),
+    addedCount: remaining.size,
     updatedCount,
   };
 }
@@ -579,9 +566,12 @@ export function createLibraryActions(
 
   loadBackendLibrary: async () => {
     const request = ++libraryLoadSequence;
+    const revision = localImportRevision;
     try {
       const response = await invoke<Track[]>("get_playlist", { includeLyrics: false });
       if (request !== libraryLoadSequence) return;
+      // 启动加载期间有本地导入时，重新取完整摘要，避免旧路径回滚或漏掉其余曲目。
+      if (revision !== localImportRevision) return get().loadBackendLibrary();
       const cached = Array.isArray(response)
         ? response.map((track) => ({
             ...track,
@@ -596,7 +586,7 @@ export function createLibraryActions(
         const prevId =
           state.playlist[state.currentTrackIndex]?.id ?? state.persistedCurrentTrackId;
         const merged = dedupeTracksWithLiked(
-          mergeTracksByPath(state.playlist, cached),
+          mergeTracksByPathWithStats(state.playlist, cached).playlist,
           state.liked,
           state.likedAt
         );
@@ -647,46 +637,21 @@ export function createLibraryActions(
 
     try {
       const imported = await invoke<Track[]>("import_tracks", { paths: cleanPaths });
-      const importedByPath = new Map<string, Track>();
-
-      for (const track of imported) {
-        const key = normalizePath(track.path);
-        if (key) importedByPath.set(key, track);
-      }
-
-      if (importedByPath.size === 0) {
+      const valid = imported.filter((track) => track.id && track.path.trim());
+      if (valid.length === 0) {
         get().showNotification("没有可添加的新音频文件");
         return;
       }
 
-      let updatedCount = 0;
-      let addedCount = 0;
-      const previousLength = get().playlist.length;
-
-      set((state) => {
-        const remaining = new Map(importedByPath);
-        const playlist = state.playlist.map((track) => {
-          const key = normalizePath(track.path);
-          const updatedTrack = remaining.get(key);
-          if (!updatedTrack) return track;
-
-          remaining.delete(key);
-          updatedCount += 1;
-          // 发现8：与其他导入路径一致，保留已有歌词 / sourceUrl 等前端合并语义
-          return mergeIncomingTrack(track, updatedTrack);
-        });
-        const newTracks = Array.from(remaining.values());
-        addedCount = newTracks.length;
-
-        return {
-          playlist: [...playlist, ...newTracks],
-          currentTrackIndex: previousLength === 0 && newTracks.length > 0
-            ? 0
-            : state.currentTrackIndex,
-          // M-7：M3U8 建歌单等调用方传 keepView 留在当前页（此前无条件跳
-          // 本地音乐页，导入歌单的瞬间用户被甩离歌单页）
-          ...(options?.keepView ? {} : { activeView: "local" as const }),
-        };
+      localImportRevision += 1;
+      const state = get();
+      const previousId = state.currentTrack()?.id;
+      const { playlist, addedCount, updatedCount } = mergeTracksByPathWithStats(state.playlist, valid);
+      set({
+        playlist,
+        currentTrackIndex: previousId ? trackIndexById(playlist).get(previousId) ?? 0 : 0,
+        // M3U8 建歌单等调用方传 keepView 留在当前页。
+        ...(options?.keepView ? {} : { activeView: "local" as const }),
       });
 
       if (updatedCount === 0 && addedCount === 0) {

@@ -30,6 +30,7 @@ mod storage;
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod track_merge;
 mod ttml;
 mod types;
 mod wav_id3;

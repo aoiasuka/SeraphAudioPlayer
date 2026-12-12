@@ -1,6 +1,7 @@
 use super::prelude::*;
 use super::snapshot::LibrarySnapshot;
 use super::storage::{LibraryStorage, LoadFailureMemo};
+use super::track_merge::{merge_import_batch, repair_duplicate_ids, ImportKeys};
 use std::sync::Arc;
 
 pub(crate) const MAX_IMPORT_RECURSION_DEPTH: usize = 64;
@@ -26,6 +27,7 @@ pub(crate) struct ImportScan<'a> {
     /// P3-11：单个子目录或文件读失败只累积警告，不中止整批导入。
     pub(crate) warnings: Vec<String>,
     seen_files: HashSet<String>,
+    pub(super) keys: ImportKeys,
     visited_dirs: HashSet<PathBuf>,
     covers_dir: Option<&'a Path>,
     sidecars: SidecarLyricsIndex,
@@ -38,6 +40,7 @@ impl<'a> ImportScan<'a> {
             tracks: Vec::new(),
             warnings: Vec::new(),
             seen_files: HashSet::new(),
+            keys: ImportKeys::default(),
             visited_dirs: HashSet::new(),
             covers_dir,
             sidecars: SidecarLyricsIndex::default(),
@@ -83,7 +86,7 @@ impl<'a> ImportScan<'a> {
         }
 
         if path.is_file() && is_audio_file(&path) {
-            let key = import_dedupe_key(&path);
+            let key = self.keys.path_key(&path);
             if self.seen_files.insert(key) {
                 let sidecar_lyrics = self
                     .sidecars
@@ -170,7 +173,11 @@ fn read_library_snapshot_for_update(app: &AppHandle) -> Result<Arc<LibrarySnapsh
 fn load_tracks_from_disk(app: &AppHandle) -> Result<Vec<ImportedTrack>, String> {
     let path = library_cache_path(app)?;
     let storage = LibraryStorage::new(path.parent().expect("library cache has parent"));
-    let tracks = LIBRARY_LOAD_FAILURE.load(&storage)?;
+    let mut tracks = LIBRARY_LOAD_FAILURE.load(&storage)?;
+    if repair_duplicate_ids(&mut tracks) {
+        // 旧库重复 ID 对应同一份歌词。一次性保存新 ID 及各自的歌词，避免删除后重启又改号。
+        storage.save(&tracks, None)?;
+    }
     Ok(tracks.into_iter().map(enrich_cached_track).collect())
 }
 
@@ -212,16 +219,29 @@ pub(crate) fn merge_tracks_into_cache(
     app: &AppHandle,
     tracks: &[ImportedTrack],
 ) -> Result<Vec<ImportedTrack>, String> {
+    merge_scanned_tracks(app, tracks, ImportKeys::default())
+}
+
+pub(super) fn merge_scanned_tracks(
+    app: &AppHandle,
+    tracks: &[ImportedTrack],
+    mut keys: ImportKeys,
+) -> Result<Vec<ImportedTrack>, String> {
     if tracks.is_empty() {
         return Ok(Vec::new());
     }
-
-    let _guard = LIBRARY_LOCK.lock();
-    let cached = read_cached_tracks_for_update(app)?;
-    let merged = merge_cached_tracks(cached, tracks);
-    let imported = imported_tracks_from_cache(&merged, tracks);
-    write_cached_tracks(app, merged)?;
-    Ok(imported)
+    // 路径解析放在写锁外。若期间有人更新了曲库，只补齐新路径，仍按最新快照合并。
+    loop {
+        let snapshot = read_library_snapshot(app)?;
+        keys.prepare(&snapshot.tracks, tracks);
+        let _guard = LIBRARY_LOCK.lock();
+        if !Arc::ptr_eq(&snapshot, &read_library_snapshot_for_update(app)?) {
+            continue;
+        }
+        let (merged, imported) = merge_import_batch(snapshot.tracks.clone(), tracks, &keys);
+        write_cached_tracks(app, merged)?;
+        return Ok(imported);
+    }
 }
 
 /// 重缓存和删除共享曲库锁，校验与落盘不可分开，否则删除后仍可能重新插入。
@@ -295,48 +315,6 @@ pub(crate) fn library_cache_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("library-cache.json"))
 }
 
-pub(crate) fn merge_cached_tracks(
-    mut cached: Vec<ImportedTrack>,
-    imported: &[ImportedTrack],
-) -> Vec<ImportedTrack> {
-    let mut index_by_key = HashMap::with_capacity(cached.len());
-    let mut index_by_fingerprint = HashMap::with_capacity(cached.len());
-    for (index, track) in cached.iter().enumerate() {
-        index_by_key.insert(import_track_key(track), index);
-        if track.id.starts_with("local-") {
-            if let Some(fingerprint) = &track.content_fingerprint {
-                index_by_fingerprint.insert(fingerprint.clone(), index);
-            }
-        }
-    }
-
-    for track in imported {
-        let key = import_track_key(track);
-        let matching_content = track
-            .content_fingerprint
-            .as_ref()
-            .and_then(|fingerprint| index_by_fingerprint.get(fingerprint).copied());
-        if let Some(index) = index_by_key.get(&key).copied().or(matching_content) {
-            index_by_key.remove(&import_track_key(&cached[index]));
-            if let Some(old) = &cached[index].content_fingerprint {
-                index_by_fingerprint.remove(old);
-            }
-            cached[index] = merge_imported_track(&cached[index], track);
-            index_by_key.insert(key.clone(), index);
-        } else {
-            index_by_key.insert(key.clone(), cached.len());
-            cached.push(track.clone());
-        }
-        if track.id.starts_with("local-") {
-            if let Some(fingerprint) = &track.content_fingerprint {
-                index_by_fingerprint.insert(fingerprint.clone(), index_by_key[&key]);
-            }
-        }
-    }
-
-    dedupe_cached_tracks(cached)
-}
-
 pub(crate) fn cached_track_matches_delete(
     track: &ImportedTrack,
     track_id: &str,
@@ -346,39 +324,22 @@ pub(crate) fn cached_track_matches_delete(
         || target_key.is_some_and(|key| import_track_key(track) == key)
 }
 
-pub(crate) fn dedupe_cached_tracks(tracks: Vec<ImportedTrack>) -> Vec<ImportedTrack> {
-    let mut output: Vec<ImportedTrack> = Vec::new();
-    let mut index_by_key: HashMap<String, usize> = HashMap::new();
-
-    for track in tracks {
-        let key = import_track_key(&track);
-        if let Some(index) = index_by_key.get(&key).copied() {
-            let existing = &output[index];
-            output[index] = if existing.cache_missing && !track.cache_missing {
-                merge_imported_track(existing, &track)
-            } else {
-                merge_imported_track(&track, existing)
-            };
-        } else {
-            index_by_key.insert(key, output.len());
-            output.push(track);
-        }
-    }
-
-    output
-}
-
 pub(crate) fn merge_imported_track(
     cached: &ImportedTrack,
     imported: &ImportedTrack,
 ) -> ImportedTrack {
     let mut merged = imported.clone();
-    // 内容/路径匹配的重导入保留 ID，使收藏、歌单和播放历史继续引用同一曲目。
-    if cached.id.starts_with("local-") && imported.id.starts_with("local-") {
+    // 本地曲目或同来源流媒体重导入保留 ID，使收藏、歌单和播放历史继续引用同一曲目。
+    if (cached.id.starts_with("local-") && imported.id.starts_with("local-"))
+        || (cached.id.starts_with("bilibili-") && imported.id.starts_with("bilibili-"))
+    {
         merged.id = cached.id.clone();
     }
     if merged.content_fingerprint.is_none() {
         merged.content_fingerprint = cached.content_fingerprint.clone();
+    }
+    if merged.audio_spec.is_none() && merged.content_fingerprint == cached.content_fingerprint {
+        merged.audio_spec.clone_from(&cached.audio_spec);
     }
     // 重新导入是自动流程：本次扫出的 sidecar / 内嵌歌词不得覆盖用户固定的选择；
     // 本次没扫到歌词时也保留已缓存的一份。
@@ -416,27 +377,6 @@ pub(crate) fn bilibili_source_id_from_path(path: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-pub(crate) fn imported_tracks_from_cache(
-    cached: &[ImportedTrack],
-    imported: &[ImportedTrack],
-) -> Vec<ImportedTrack> {
-    // 按引用建索引，只克隆命中的条目（此前把全库连歌词克隆进了 HashMap）
-    let cached_by_key = cached
-        .iter()
-        .map(|track| (import_track_key(track), track))
-        .collect::<HashMap<_, _>>();
-
-    imported
-        .iter()
-        .map(|track| {
-            cached_by_key
-                .get(&import_track_key(track))
-                .map(|cached| (*cached).clone())
-                .unwrap_or_else(|| track.clone())
-        })
-        .collect()
 }
 
 pub(crate) fn delete_track_request_key(track: &DeleteTrackRequest) -> Option<String> {
@@ -519,13 +459,17 @@ pub(crate) fn ensure_track_for_lyrics(
 }
 
 pub(crate) fn import_track_key(track: &ImportedTrack) -> String {
+    source_key(track).unwrap_or_else(|| import_dedupe_key(Path::new(&track.path)))
+}
+
+pub(super) fn source_key(track: &ImportedTrack) -> Option<String> {
     if let Some(source_id) = track
         .source_id
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return format!("source-id:{}", source_id.to_ascii_lowercase());
+        return Some(format!("source-id:{}", source_id.to_ascii_lowercase()));
     }
     if let Some(source_url) = track
         .source_url
@@ -533,9 +477,9 @@ pub(crate) fn import_track_key(track: &ImportedTrack) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return format!("source-url:{}", source_url.to_ascii_lowercase());
+        return Some(format!("source-url:{}", source_url.to_ascii_lowercase()));
     }
-    import_dedupe_key(Path::new(&track.path))
+    None
 }
 
 pub(crate) fn import_dedupe_key(path: &Path) -> String {

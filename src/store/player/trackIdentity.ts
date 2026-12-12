@@ -27,6 +27,8 @@ function bvidFromTrack(track: Track) {
   const sourceMatch = sourceUrl.match(/BV[a-zA-Z0-9]+/i);
   if (sourceMatch) return sourceMatch[0];
 
+  if (!isBilibiliTrack(track)) return "";
+
   // 旧 ID 曾转成小写；缓存文件名通常保留 BV 原始大小写，优先恢复它。
   const pathMatch = track.path.match(/(BV[a-zA-Z0-9]+)-\d+/i);
   if (pathMatch) return pathMatch[1];
@@ -43,6 +45,7 @@ function isBilibiliTrack(track: Track) {
 }
 
 export function trackMergeKey(track: Track) {
+  if (track.id.startsWith("local-")) return `id:${track.id}`;
   const bvid = bvidFromTrack(track);
   if (bvid) return `bvid:${bvid.toLowerCase()}`;
   const sourceId = track.sourceId?.trim().toLowerCase();

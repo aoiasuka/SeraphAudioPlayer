@@ -20,46 +20,71 @@ pub(crate) fn backfill_content_fingerprints(app: &AppHandle) -> bool {
         Ok(snapshot) => snapshot,
         Err(_) => return false,
     };
-    let mut values = HashMap::new();
-    for track in &snapshot.tracks {
-        if track.id.starts_with("local-")
-            && (track.content_fingerprint.is_none() || track.audio_spec.is_none())
-        {
-            let fresh = track_from_path(Path::new(&track.path), None).ok();
-            let fingerprint = fresh
-                .as_ref()
-                .and_then(|fresh| fresh.content_fingerprint.clone())
-                .map(Ok)
-                .unwrap_or_else(|| content_fingerprint(Path::new(&track.path)));
-            if let Ok(fingerprint) = fingerprint {
-                let spec = fresh.and_then(|fresh| fresh.audio_spec);
-                values.insert(track.id.clone(), (track.path.clone(), fingerprint, spec));
-            }
-        }
-    }
-    if values.is_empty() {
-        return false;
-    }
-    let _guard = LIBRARY_LOCK.lock();
-    let Ok(mut tracks) = read_cached_tracks_for_update(app) else {
-        return false;
-    };
+    // 只保留候选项，锁外读文件，每批提交一次。中途退出后已完成的批次无需重扫。
+    let candidates: Vec<_> = snapshot
+        .tracks
+        .iter()
+        .filter(|track| needs_backfill(track))
+        .map(|track| (track.id.clone(), track.path.clone()))
+        .collect();
+    drop(snapshot);
     let mut changed = false;
-    for track in &mut tracks {
-        if let Some((path, fingerprint, spec)) = values.get(&track.id) {
-            if track.path == *path {
-                if track.content_fingerprint.is_none() {
-                    track.content_fingerprint = Some(fingerprint.clone());
-                    changed = true;
-                }
-                if track.audio_spec.is_none() && spec.is_some() {
-                    track.audio_spec = spec.clone();
-                    changed = true;
-                }
+    let mut processed = 0;
+    for batch in candidates.chunks(512) {
+        let mut values = HashMap::new();
+        for (id, path) in batch {
+            if let Ok(fresh) = track_from_path(Path::new(path), None) {
+                values.insert(
+                    id.as_str(),
+                    (path, fresh.content_fingerprint, fresh.audio_spec),
+                );
             }
         }
+        processed += batch.len();
+        tracing::debug!(
+            processed,
+            total = candidates.len(),
+            read = values.len(),
+            "曲目指纹补扫"
+        );
+        if values.is_empty() {
+            continue;
+        }
+        let _guard = LIBRARY_LOCK.lock();
+        let Ok(mut tracks) = read_cached_tracks_for_update(app) else {
+            break;
+        };
+        let mut dirty = false;
+        for track in &mut tracks {
+            let Some((path, fingerprint, spec)) = values.get(track.id.as_str()) else {
+                continue;
+            };
+            if &track.path != *path || !needs_backfill(track) {
+                continue;
+            }
+            if track.content_fingerprint.is_none() {
+                track.content_fingerprint.clone_from(fingerprint);
+                dirty = true;
+            }
+            if track.audio_spec.is_none() && track.content_fingerprint == *fingerprint {
+                track.audio_spec.clone_from(spec);
+                dirty = true;
+            }
+        }
+        if dirty {
+            if let Err(err) = write_cached_tracks(app, tracks) {
+                tracing::warn!("指纹补扫保存失败：{err}");
+                break;
+            }
+            changed = true;
+        }
     }
-    changed && write_cached_tracks(app, tracks).is_ok()
+    changed
+}
+
+pub(super) fn needs_backfill(track: &ImportedTrack) -> bool {
+    track.id.starts_with("local-")
+        && (track.content_fingerprint.is_none() || track.audio_spec.is_none())
 }
 
 #[cfg(test)]

@@ -108,3 +108,6 @@ jobs:
 
       - name: Build frontend
         run: npm run build
+
+      - name: Check optimization benchmark
+        run: npm run benchmark:optimizations

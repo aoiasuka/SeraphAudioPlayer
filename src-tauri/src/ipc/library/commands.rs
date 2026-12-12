@@ -228,7 +228,10 @@ pub async fn import_tracks(app: AppHandle, paths: Vec<String>) -> IpcResult<Vec<
                 "import_tracks 扫描完成"
             );
             let ImportScan {
-                tracks, warnings, ..
+                tracks,
+                warnings,
+                keys,
+                ..
             } = scan;
 
             for warning in &warnings {
@@ -241,17 +244,7 @@ pub async fn import_tracks(app: AppHandle, paths: Vec<String>) -> IpcResult<Vec<
                 );
             }
 
-            if !tracks.is_empty() {
-                // P1-3 + P0-2：持锁读改写；缓存损坏时报错并备份，不再当空库覆盖。
-                let _guard = LIBRARY_LOCK.lock();
-                let cached = read_cached_tracks_for_update(&app)?;
-                let merged = merge_cached_tracks(cached, &tracks);
-                let imported = imported_tracks_from_cache(&merged, &tracks);
-                write_cached_tracks(&app, merged)?;
-                return Ok(imported);
-            }
-
-            Ok(tracks)
+            merge_scanned_tracks(&app, &tracks, keys)
         })
         .await
         .map_err(|err| {

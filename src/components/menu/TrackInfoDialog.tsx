@@ -14,10 +14,11 @@ export function TrackInfoDialog() {
   const closeTrackInfo = useContextMenuStore((s) => s.closeTrackInfo);
   const playlist = usePlayerStore((s) => s.playlist);
   const showNotification = usePlayerStore((s) => s.showNotification);
-  const track = useMemo(
+  const summary = useMemo(
     () => playlist.find((item) => item.id === infoTrackId) ?? null,
     [playlist, infoTrackId]
   );
+  const track = usePlayerStore((s) => summary && (s.lyricsCache.get(summary) ?? summary));
 
   const rows: Array<[string, string]> = track
     ? [

@@ -47,7 +47,8 @@ describe("切歌时的歌词时间轴", () => {
       return new Promise<Track>((resolve) => pending.set(String(args?.trackId), resolve)) as never;
     });
     usePlayerStore.setState((state) => ({ playlist: state.playlist.map((track) => ({ ...track, lyricsLoaded: false })) }));
-    const [a, b] = usePlayerStore.getState().playlist;
+    const playlist = usePlayerStore.getState().playlist;
+    const [a, b] = playlist;
     renderHook(usePlayback);
     expect([...pending.keys()]).toEqual(["a"]);
     act(() => { usePlayerStore.setState({ currentTrackIndex: 1 }); });
@@ -56,6 +57,10 @@ describe("切歌时的歌词时间轴", () => {
     await act(async () => { pending.get("b")!({ ...b!, lyrics: lyricDocument([{ startMs: 2000, text: "当前曲目" }]) }); });
     expect(usePlayerStore.getState().currentTrack()?.lyrics.lines[0]!.text).toBe("当前曲目");
     expect(usePlayerStore.getState().currentTrack()?.lyricsLoaded).toBe(true);
+    expect(usePlayerStore.getState().playlist).toBe(playlist);
+    act(() => { usePlayerStore.setState({ currentTrackIndex: 0 }); });
+    act(() => { usePlayerStore.setState({ currentTrackIndex: 1 }); });
+    expect(usePlayerStore.getState().currentTrack()?.lyrics.lines[0]!.text).toBe("当前曲目");
     expect([...pending.keys()]).toEqual(["a", "b"]);
   });
 

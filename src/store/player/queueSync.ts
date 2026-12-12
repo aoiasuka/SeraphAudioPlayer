@@ -17,7 +17,6 @@ let scopeMemo: { playlist: Track[]; scope: PlayScope; tracks: Track[]; ids: Set<
  * 实际的播放队列（PLAY6-01）：有播放范围时是范围内仍在曲库里的曲目（按范围顺序），
  * 否则是整个曲库。当前曲目不在范围内（如被删除后切到别的歌）时退回整个曲库，
  * 保证「当前曲目一定在队列里」。同一组 (playlist, scope) 返回同一个数组引用。
- * 本文件被基准脚本单独加载，不能新增运行时导入。
  */
 export function playbackQueueTracks(
   state: Pick<PlayerStore, "playlist" | "playScope" | "currentTrackIndex">
@@ -102,7 +101,7 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
   const queue = playbackQueueTracks(state);
   let content = contents.get(queue);
   if (!content) {
-    // 按需加载歌词会替换 playlist 引用，但不改变播放队列元数据；沿用原版本。
+    // 手动编辑歌词等更新会替换 playlist 引用，但不改变播放队列元数据；沿用原版本。
     const sameContent = lastContent && queue.length === lastContent.playlist.length &&
       queue.every((track, index) => {
         const previous = lastContent!.playlist[index];

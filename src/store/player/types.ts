@@ -221,6 +221,8 @@ export interface PlaybackQueuePreview {
 
 export interface PlayerStore {
   playlist: Track[];
+  /** 按不可变摘要引用缓存按需加载的详情，元数据替换后自动失效。 */
+  lyricsCache: ReadonlyMap<Track, Track>;
   /** 后端保留的下一首，仅用于运行时预览，不持久化。 */
   playbackQueuePreview: PlaybackQueuePreview | null;
   /** 当前播放范围；null = 整个曲库。下一首、随机、媒体键、自动续播都只在范围内选曲。 */

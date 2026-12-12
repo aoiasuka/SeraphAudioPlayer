@@ -10,6 +10,7 @@ import type {
   Track,
 } from "@/types/track";
 import { sendCommandAsync } from "./commands";
+import { cacheTrackLyrics } from "./lyricsCache";
 import { createConfirmedQueue, createConfirmedRecordQueue } from "./confirmedQueue";
 import type { PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 
@@ -185,8 +186,9 @@ export function createLyricsActions(
       });
       if (!result || (result.lyrics?.lines.length ?? 0) === 0) return false;
       // 后端返回的文档已带并入的查找键
+      if (get().currentTrack() !== track) return false;
       set((state) => ({
-        playlist: replaceTrackLyrics(state.playlist, track.id, result.lyrics),
+        lyricsCache: cacheTrackLyrics(state.lyricsCache, state.playlist[state.currentTrackIndex]!, result.lyrics),
       }));
       return true;
     } catch (err) {
