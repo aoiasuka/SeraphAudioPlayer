@@ -254,10 +254,40 @@ it.each([
 
 it.each([{ devices: [] }, { devices: [{ id: "speaker", name: "扬声器", isDefault: true }] }])("仅枚举设备时不改变当前选择、不下发输出配置", async ({ devices }) => {
   invokeMock.mockResolvedValue(devices);
-  await usePlayerStore.getState().loadDevices({ enumerateOnly: true });
+  await usePlayerStore.getState().loadDevices();
   expect(usePlayerStore.getState().devices).toEqual(devices.map((device) => ({ ...device, legacyIds: [] })));
   expect(usePlayerStore.getState().currentDeviceId).toBe("device-a");
   expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["list_devices"]);
+});
+
+it.each([true, false])("设备失败与驱动确认交错仍可回滚并重试（驱动先确认 %s）", async (driverFirst) => {
+  const device = deferred();
+  const driver = deferred();
+  let attempts = 0;
+  usePlayerStore.setState({ driverKind: "direct", isPlaying: false });
+  invokeMock.mockImplementation(async (command) => {
+    if (command === "select_output_device" && ++attempts === 1) return device.promise;
+    if (command === "set_output_driver") return driver.promise;
+    return undefined;
+  });
+  usePlayerStore.getState().selectDevice("device-b");
+  usePlayerStore.getState().setDriver("wasapi");
+  if (driverFirst) {
+    driver.resolve();
+    await flush();
+    device.reject("设备不可用");
+  } else {
+    device.reject("设备不可用");
+    await flush();
+    driver.resolve();
+  }
+  await flush();
+  expect(usePlayerStore.getState().driverKind).toBe("wasapi");
+  expect(usePlayerStore.getState().currentDeviceId).toBe("device-a");
+  usePlayerStore.getState().selectDevice("device-b");
+  await flush();
+  expect(attempts).toBe(2);
+  expect(usePlayerStore.getState().currentDeviceId).toBe("device-b");
 });
 
 it("失败回滚不覆盖期间的新选择", async () => {

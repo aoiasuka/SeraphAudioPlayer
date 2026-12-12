@@ -734,7 +734,9 @@ impl PlaybackEngine {
         let track_id = session.track_id.clone();
         let seconds = session.shared.progress_seconds();
         let was_paused = session.shared.paused.load(Ordering::Acquire);
-        self.stop_session();
+        if !self.stop_session() {
+            return Ok(());
+        }
         if let Err(err) = self.play_file(path.clone(), track_id.clone(), Some(seconds)) {
             self.driver = previous;
             // 用旧驱动恢复播放；旧驱动也起不来时保持停止态，原始错误仍然上抛。
@@ -792,8 +794,12 @@ impl PlaybackEngine {
 
         // F-3：钳制到 [0, duration-0.1]，避免 seek 到曲尾之后触发 decoder 失败或瞬间跳曲。
         let seconds = clamp_seek_seconds(seconds, session.duration_seconds);
-        // 审2-4：先快照 seek 前位置，decoder.seek 失败时解码线程据此回滚进度。
-        let prev_frames = session.shared.frame_position.load(Ordering::Relaxed);
+        // 与失败回滚共用锁。覆盖尚未执行的跳转时保留实际位置，不能回滚到中间目标。
+        let mut pending = session.shared.seek_request.lock();
+        let prev_frames = pending.map_or_else(
+            || session.shared.frame_position.load(Ordering::Relaxed),
+            |request| request.prev_frames,
+        );
         session.shared.frame_position.store(
             seconds_to_frames(seconds, session.shared.output_rate),
             Ordering::Relaxed,
@@ -802,7 +808,7 @@ impl PlaybackEngine {
         // 解码线程按「先读 generation，再检查 seek_request」的相反顺序访问：
         // 任一交错下，旧位置样本要么被打上旧代（渲染端丢弃），要么让出写入——
         // 消除「旧位置样本被打上新代写入、seek 后闪回旧位置音频」的窗口。
-        *session.shared.seek_request.lock() = Some(SeekRequest {
+        *pending = Some(SeekRequest {
             seconds,
             prev_frames,
         });
@@ -846,7 +852,9 @@ impl PlaybackEngine {
         let track_id = session.track_id.clone();
         let seconds = session.shared.progress_seconds();
         let was_paused = session.shared.paused.load(Ordering::Acquire);
-        self.stop_session();
+        if !self.stop_session() {
+            return Ok(());
+        }
         // 重建会话直接用刚才枚举到的设备；这条命令之外不留着它（设备随时可能被拔掉）
         self.device_hint = Some(resolved);
         let rebuilt = self.play_file(path.clone(), track_id.clone(), Some(seconds));
@@ -887,9 +895,10 @@ impl PlaybackEngine {
         Ok((resolved.device, Some(resolved.id)))
     }
 
-    fn stop_session(&mut self) {
+    /// 仅当本次调用停止了活动会话时返回 true，避免在设备丢失或曲终后重新起播。
+    fn stop_session(&mut self) -> bool {
         let Some(mut session) = self.session.take() else {
-            return;
+            return false;
         };
 
         // 审2-5：stop/切歌先走一次 ramp-out 再置 stopped——
@@ -903,7 +912,7 @@ impl PlaybackEngine {
             thread::sleep(STOP_RAMP_GRACE);
         }
 
-        session.shared.stopped.store(true, Ordering::Release);
+        let was_live = !session.shared.stopped.swap(true, Ordering::AcqRel);
         end_buffering(&session.shared, &self.event_bus);
         if let Some(worker) = session.decode_worker.take() {
             // R-03：解码 worker 可能卡在 ffmpeg 管道的阻塞 read 上（子进程挂死、
@@ -920,6 +929,7 @@ impl PlaybackEngine {
                 warn!("audio render worker stopped with error: {err}");
             }
         }
+        was_live
     }
 }
 
@@ -1205,7 +1215,12 @@ fn run_decode_worker(
         // F-3：seek 失败降级为忽略（从头播放）+ warning，而非终止整曲。
         if let Err(err) = decoder.seek(start_seconds) {
             warn!("initial seek to {start_seconds:.3}s failed, starting from 0: {err}");
-            shared.frame_position.store(0, Ordering::Relaxed);
+            let mut pending = shared.seek_request.lock();
+            if let Some(newer) = pending.as_mut() {
+                newer.prev_frames = 0;
+            } else {
+                shared.frame_position.store(0, Ordering::Relaxed);
+            }
         }
     }
 
@@ -1254,6 +1269,13 @@ fn run_decode_worker(
                     // （generation 已递增导致最多 3 秒缓冲被丢，属不可逆的既成事实，
                     // 解码从原位置继续，声音前跳的量级即被丢的缓冲量。）
                     Err(err) => {
+                        // 唯一的解码线程正在处理本次 seek，槽内的请求必然更新。
+                        // 旧失败只修正新请求的回滚基准，不能改写新时钟或发出旧事件。
+                        let mut pending = shared.seek_request.lock();
+                        if let Some(newer) = pending.as_mut() {
+                            newer.prev_frames = request.prev_frames;
+                            continue;
+                        }
                         warn!(
                             "seek to {:.3}s failed, restoring position: {err}",
                             request.seconds
@@ -1618,6 +1640,43 @@ fn downmix_frame_to_stereo(frame: &[f32]) -> (f32, f32) {
     (left * norm, right * norm)
 }
 
+/// 按与立体声下混相同的 WAVE 默认布局转换 3.0 至 7.1。
+/// 同向环绕合并时留出余量，无低频输出时不把 LFE 送入其他声道。
+fn remap_surround_frame(frame: &[f32], channels: usize, output: &mut Vec<f32>) {
+    const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let (fl, fr) = (frame[0], frame[1]);
+    let (fc, lfe, bl, br, bc, sl, sr) = match frame[2..] {
+        [fc] => (fc, 0., 0., 0., 0., 0., 0.),
+        [bl, br] => (0., 0., bl, br, 0., 0., 0.),
+        [fc, bl, br] => (fc, 0., bl, br, 0., 0., 0.),
+        [fc, lfe, bl, br] => (fc, lfe, bl, br, 0., 0., 0.),
+        [fc, lfe, bc, sl, sr] => (fc, lfe, 0., 0., bc, sl, sr),
+        [fc, lfe, bl, br, sl, sr] => (fc, lfe, bl, br, 0., sl, sr),
+        _ => unreachable!(),
+    };
+    let (left, right) = match frame.len() {
+        7 => ((sl + C * bc) / (1. + C), (sr + C * bc) / (1. + C)),
+        8 => ((bl + sl) * 0.5, (br + sr) * 0.5),
+        _ => (bl, br),
+    };
+    match channels {
+        3 if frame.len() >= 4 => {
+            output.extend_from_slice(&[(fl + C * left) / (1. + C), (fr + C * right) / (1. + C), fc])
+        }
+        4 => output.extend_from_slice(&[
+            (fl + C * fc) / (1. + C),
+            (fr + C * fc) / (1. + C),
+            left,
+            right,
+        ]),
+        5 => output.extend_from_slice(&[fl, fr, fc, left, right]),
+        6 => output.extend_from_slice(&[fl, fr, fc, lfe, left, right]),
+        7 => output.extend_from_slice(&[fl, fr, fc, lfe, bc, left, right]),
+        8 => output.extend_from_slice(&[fl, fr, fc, lfe, bl + C * bc, br + C * bc, sl, sr]),
+        _ => unreachable!(),
+    }
+}
+
 fn remap_channels_into(
     input: &[f32],
     input_channels: usize,
@@ -1625,6 +1684,10 @@ fn remap_channels_into(
     output: &mut Vec<f32>,
 ) {
     let input_frames = input.len() / input_channels;
+    if input_channels == output_channels {
+        output.extend_from_slice(&input[..input_frames * input_channels]);
+        return;
+    }
     output.reserve(input_frames * output_channels);
 
     for frame in 0..input_frames {
@@ -1642,6 +1705,11 @@ fn remap_channels_into(
             let (left, right) = downmix_frame_to_stereo(frame_samples);
             output.push(left);
             output.push(right);
+            continue;
+        }
+
+        if (3..=8).contains(&input_channels) && (3..=8).contains(&output_channels) {
+            remap_surround_frame(frame_samples, output_channels, output);
             continue;
         }
 

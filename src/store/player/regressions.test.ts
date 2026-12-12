@@ -143,7 +143,7 @@ it("BUG-04：旧设备枚举请求不得覆盖用户随后选择的设备", asyn
     if (command === "set_output_driver") return pendingDriver.promise;
     return undefined;
   });
-  usePlayerStore.getState().loadDevices();
+  usePlayerStore.getState().loadDevices({ restoreSelection: true });
   await flush();
   usePlayerStore.getState().selectDevice("device-b");
   pendingDriver.resolve(undefined);
@@ -183,8 +183,8 @@ it("BUG-04：较早的设备枚举最后返回时不得覆盖最新列表", asyn
     if (command === "list_devices") return ++requests === 1 ? oldDevices.promise : newest;
     return undefined;
   });
-  const first = usePlayerStore.getState().loadDevices();
-  await usePlayerStore.getState().loadDevices();
+  const first = usePlayerStore.getState().loadDevices({ restoreSelection: true });
+  await usePlayerStore.getState().loadDevices({ restoreSelection: true });
   oldDevices.resolve([{ id: "old-device", name: "旧设备", isDefault: true }]);
   await first;
   expect(usePlayerStore.getState().devices.map((device) => device.id)).toEqual(["new-device"]);

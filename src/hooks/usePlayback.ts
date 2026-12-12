@@ -6,6 +6,7 @@ import { parseOutputFormatEvent } from "@/lib/outputChain";
 import type { Track } from "@/types/track";
 import { usePlayerStore } from "@/store/player";
 import { usePlayerEvents } from "@/hooks/usePlayerEvents";
+import { bumpPlayEpoch } from "@/store/player/playEpoch";
 import { resetNextIndexCache, seekGuard, withRecentTrack } from "@/store/player/playbackActions";
 import { syncPlaybackQueue } from "@/store/player/queueSync";
 
@@ -165,6 +166,15 @@ export function usePlayback() {
       return;
     }
 
+    if (event.type === "playback_ended") {
+      // 自然结束才归零。播放状态由后续的停止或自动切歌事件决定。
+      if ((event.track_id ?? event.trackId) === usePlayerStore.getState().currentTrack()?.id) {
+        seekGuard.until = 0;
+        usePlayerStore.setState({ currentTime: 0, outputLatency: 0 });
+      }
+      return;
+    }
+
     if (event.type === "playback_paused" || event.type === "playback_stopped") {
       usePlayerStore.setState({ isPlaying: false });
       return;
@@ -185,18 +195,19 @@ export function usePlayback() {
     if (event.type === "device_lost") {
       // REL-04（F-18）：后端在 Error 之前单独发 DeviceLost，区分「设备拔了」与「文件坏了」
       deviceLostAt = Date.now();
+      bumpPlayEpoch();
       const state = usePlayerStore.getState();
       usePlayerStore.setState({ isPlaying: false });
       state.showNotification("输出设备已断开，请在设备菜单重新选择输出设备后继续播放", "error");
       // 只刷新候选：自动选择默认设备可能直接从扬声器外放，必须等待用户明确选择。
-      void state.loadDevices({ enumerateOnly: true });
+      void state.loadDevices();
       return;
     }
 
     if (event.type === "error") {
       const message =
         typeof event.message === "string" ? event.message : "音频播放失败";
-      usePlayerStore.setState({ isPlaying: false });
+      // 设备校验失败或成功回滚时旧会话仍在播放。致命错误另有停止事件。
       // 紧随 device_lost 的那条通用错误（"device lost: …"）不再覆盖专用提示
       if (Date.now() - deviceLostAt < DEVICE_LOST_ERROR_WINDOW_MS && message.startsWith("device lost")) {
         return;

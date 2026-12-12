@@ -187,6 +187,140 @@ fn missing_audio_path(tag: &str) -> std::path::PathBuf {
     path
 }
 
+#[test]
+fn switching_driver_after_device_loss_does_not_reopen_stopped_track() {
+    let bus = EventBus::new();
+    let rx = bus.subscribe();
+    let mut engine = PlaybackEngine::new(bus.clone());
+    let shared = fake_live_session(&mut engine, missing_audio_path("unplugged"));
+    report_render_failure(&bus, &shared, &BackendError::DeviceLost("USB".into()));
+    engine.set_driver("direct".into()).unwrap();
+    assert_eq!(engine.driver, OutputDriver::Shared);
+    assert!(engine.session.is_none());
+    assert!(!rx.try_iter().any(|event| matches!(
+        event,
+        PlayerEvent::PlaybackStarted { .. } | PlayerEvent::PlaybackResumed
+    )));
+}
+
+struct DelayedSeekDecoder {
+    entered: Sender<f64>,
+    release: mpsc::Receiver<()>,
+}
+
+impl Decoder for DelayedSeekDecoder {
+    fn open(&mut self, _: &std::path::Path) -> std::result::Result<(), DecoderError> {
+        Ok(())
+    }
+    fn info(&self) -> Option<&StreamInfo> {
+        None
+    }
+    fn next_packet(&mut self) -> std::result::Result<Option<Packet>, DecoderError> {
+        Ok(None)
+    }
+    fn seek(&mut self, seconds: f64) -> std::result::Result<(), DecoderError> {
+        self.entered.send(seconds).unwrap();
+        if seconds == 10.0 {
+            self.release.recv_timeout(Duration::from_secs(3)).unwrap();
+            return Err(DecoderError::UnsupportedFormat("旧请求失败".into()));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn stale_seek_failure_cannot_rewind_newer_position() {
+    let bus = EventBus::new();
+    let rx = bus.subscribe();
+    let mut engine = PlaybackEngine::new(bus.clone());
+    let shared = fake_live_session(&mut engine, missing_audio_path("seek-race"));
+    shared.frame_position.store(16_000, Ordering::Relaxed);
+    engine.seek(10.0).unwrap();
+    let (entered, requests) = mpsc::channel();
+    let (resume, release) = mpsc::channel();
+    let (producer, _consumer) = RingBuffer::new(shared.max_buffer_samples);
+    let worker_shared = shared.clone();
+    let worker = thread::spawn(move || {
+        run_decode_worker(
+            Box::new(DelayedSeekDecoder { entered, release }),
+            "a",
+            &StreamInfo {
+                sample_rate: SampleRate(8_000),
+                bit_depth: BitDepth(16),
+                channels: Channels(1),
+                duration_seconds: 180.0,
+            },
+            &worker_shared,
+            producer,
+            &bus,
+            0.0,
+            &DspControl::new(),
+            false,
+        )
+    });
+    assert_eq!(requests.recv_timeout(Duration::from_secs(2)).unwrap(), 10.0);
+    engine.seek(50.0).unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(requests.recv_timeout(Duration::from_secs(2)).unwrap(), 50.0);
+    worker.join().unwrap().unwrap();
+    assert_eq!(shared.progress_seconds(), 50.0);
+    assert!(!rx
+        .try_iter()
+        .any(|event| matches!(event, PlayerEvent::SeekFailed { .. })));
+}
+
+#[test]
+fn surround_impulses_follow_speaker_positions() {
+    fn check(input: usize, output: usize, destinations: &[&[usize]]) {
+        assert_eq!(destinations.len(), input);
+        for (channel, expected) in destinations.iter().enumerate() {
+            let mut impulse = vec![0.; input];
+            impulse[channel] = 1.;
+            let mut result = Vec::new();
+            remap_channels_into(&impulse, input, output, &mut result);
+            assert_eq!(result.len(), output);
+            let active: Vec<_> = (0..output).filter(|&i| result[i] > 0.).collect();
+            assert_eq!(&active, expected, "{input} → {output}, channel {channel}");
+        }
+    }
+    check(6, 4, &[&[0], &[1], &[0, 1], &[], &[2], &[3]]);
+    check(4, 6, &[&[0], &[1], &[4], &[5]]);
+    check(8, 6, &[&[0], &[1], &[2], &[3], &[4], &[5], &[4], &[5]]);
+    check(6, 8, &[&[0], &[1], &[2], &[3], &[4], &[5]]);
+    for input in 3..=8 {
+        for output in 3..=8 {
+            let mut result = Vec::new();
+            remap_channels_into(&vec![1.; input], input, output, &mut result);
+            assert_eq!(result.len(), output);
+            assert!(result.iter().all(|v| (0.0..=1.0).contains(v)));
+        }
+    }
+}
+
+#[test]
+fn gain_advances_once_per_frame_even_during_silent_fade_out() {
+    for channels in [1, 2, 6] {
+        let shared = PlaybackShared::new(48_000, channels, 1., SpectrumTap::new());
+        let (mut producer, mut consumer) = RingBuffer::new(240 * channels);
+        push_frames(&mut producer, 240 * channels, 1.);
+        let mut render = RenderState::new(0);
+        let mut output = vec![0.; 240 * channels];
+        render_output_f32(&mut output, &shared, &mut consumer, &mut render);
+        for (index, frame) in output.chunks_exact(channels).enumerate() {
+            assert!(frame.iter().all(|&sample| sample == frame[0]));
+            assert!((frame[0] - (index + 1) as f32 / 240.).abs() < 1e-5);
+        }
+        shared.paused.store(true, Ordering::Release);
+        render_output_f32(
+            &mut output[..120 * channels],
+            &shared,
+            &mut consumer,
+            &mut render,
+        );
+        assert!((render.gain - 0.5).abs() < 1e-5);
+    }
+}
+
 /// AUD-01：命令失败但播放没停（例如设备 ID 校验失败、切换设备失败后已回滚）时，
 /// 只发 Error，不能补发 PlaybackStopped——否则界面显示停止、曲终不再自动切歌。
 #[test]

@@ -93,11 +93,46 @@ describe("切歌时的歌词时间轴", () => {
     expect(usePlayerStore.getState().notification).toBeNull();
   });
 
-  it("致命播放错误仍会停止界面播放态", () => {
+  it.each(["设备 ID 无效", "新设备失败，已恢复原设备"])("会话仍活跃的错误只提示，仍可暂停：%s", (message) => {
+    renderHook(usePlayback);
+    emit({ type: "playback_started", track_id: "a" });
+    emit({ type: "error", message });
+    expect(usePlayerStore.getState().notification?.text).toBe(message);
+    expect(usePlayerStore.getState().isPlaying).toBe(true);
+    act(() => usePlayerStore.getState().togglePlayback());
+    expect(invoke).toHaveBeenCalledWith("pause", undefined);
+  });
+
+  it("解码失败后由停止事件结束界面播放态", () => {
     usePlayerStore.setState({ isPlaying: true });
     renderHook(usePlayback);
     emit({ type: "error", message: "解码失败" });
+    emit({ type: "playback_stopped" });
     expect(usePlayerStore.getState().isPlaying).toBe(false);
+  });
+
+  it.each([
+    { event: "playback_ended", seconds: 180, expected: 0 },
+    { event: "playback_ended", seconds: 180, seek: 42, expected: 42 },
+    { event: "playback_paused", seconds: 179, expected: 179 },
+    { event: "device_lost", seconds: 179, expected: 179 },
+  ])("$event 后点击播放应从 $expected 秒开始", async ({ event, seconds, seek, expected }) => {
+    usePlayerStore.setState((state) => ({ playlist: state.playlist.slice(0, 1), isPlaying: true }));
+    renderHook(usePlayback);
+    emit({ type: "progress", track_id: "a", seconds });
+    emit({ type: event, track_id: "a" });
+    if (event !== "playback_paused") emit({ type: "playback_stopped" });
+    await act(async () => {
+      if (seek !== undefined) usePlayerStore.getState().seek(seek);
+      usePlayerStore.getState().togglePlayback();
+    });
+    expect(invoke).toHaveBeenCalledWith("play", expect.objectContaining({ trackId: "a", startSeconds: expected }));
+  });
+
+  it("迟到的曲终事件不重置另一首曲目的位置", () => {
+    renderHook(usePlayback);
+    emit({ type: "playback_ended", track_id: "b" });
+    expect(usePlayerStore.getState().currentTime).toBe(90);
   });
 
   it("REL-04：设备丢失给出专用提示、刷新设备列表，随后的通用错误不覆盖它", () => {
@@ -110,7 +145,7 @@ describe("切歌时的歌词时间轴", () => {
     emit({ type: "playback_stopped" });
     expect(usePlayerStore.getState().isPlaying).toBe(false);
     expect(usePlayerStore.getState().notification?.text).toContain("输出设备已断开");
-    expect(loadDevices).toHaveBeenCalledWith({ enumerateOnly: true });
+    expect(loadDevices).toHaveBeenCalledWith();
   });
 
   it("设备丢失只刷新候选列表，不切换到扬声器或自动续播", async () => {
@@ -119,12 +154,20 @@ describe("切歌时的歌词时间轴", () => {
       ? [{ id: "speaker", name: "扬声器", isDefault: true }] : undefined);
     renderHook(usePlayback);
     await act(async () => { emit({ type: "device_lost", reason: "耳机已拔出" }); });
+    emit({ type: "playback_stopped" });
+    await act(async () => { usePlayerStore.getState().toggleDeviceMenu(); });
+    await act(async () => { await usePlayerStore.getState().loadDevices(); });
+    expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "list_devices")).toHaveLength(3);
     expect(usePlayerStore.getState().devices.map((device) => device.id)).toEqual(["speaker"]);
     expect(usePlayerStore.getState().currentDeviceId).toBe("headphones");
     expect(usePlayerStore.getState().isPlaying).toBe(false);
     for (const command of ["set_output_driver", "select_output_device", "play"]) {
       expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain(command);
     }
+    await act(async () => { usePlayerStore.getState().selectDevice("speaker"); });
+    expect(invoke).toHaveBeenCalledWith("select_output_device", { deviceId: "speaker" });
+    expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain("play");
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
   });
 
   it("切歌立即归零并清除上一首的 seek 保护", () => {

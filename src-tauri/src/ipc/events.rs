@@ -61,20 +61,13 @@ pub fn wire_event_bus(app: AppHandle) {
                     }
                     last_diagnostics = std::time::Instant::now();
                 }
-                let should_emit = match &event {
-                    PlayerEvent::PlaybackStarted { track_id } => {
+                match &event {
+                    PlayerEvent::PlaybackStarted { track_id }
+                    | PlayerEvent::TrackChanged { track_id } => {
                         state.set_current_track(track_id);
-                        true
-                    }
-                    PlayerEvent::PlaybackResumed => true,
-                    PlayerEvent::PlaybackPaused => true,
-                    PlayerEvent::PlaybackStopped => {
-                        // 设备丢失后紧跟一条 Stopped；保留 DeviceLost 让快照能区分「停了」与「设备没了」
-                        true
                     }
                     PlayerEvent::DeviceLost { reason } => {
                         tracing::warn!(reason, "输出设备丢失");
-                        true
                     }
                     PlayerEvent::PlaybackEnded { track_id } => {
                         if advance_tx.try_send(track_id.clone()).is_err() {
@@ -82,22 +75,14 @@ pub fn wire_event_bus(app: AppHandle) {
                             *state.player_state.write() = PlayerState::Stopped;
                             state.event_bus.publish(PlayerEvent::PlaybackStopped);
                         }
-                        false
-                    }
-                    PlayerEvent::TrackChanged { track_id } => {
-                        state.set_current_track(track_id);
-                        true
                     }
                     PlayerEvent::Error { message } | PlayerEvent::SeekFailed { message, .. } => {
                         tracing::warn!(message, "播放操作失败");
-                        true
                     }
-                    _ => true,
+                    _ => {}
                 };
 
-                if !should_emit {
-                    continue;
-                }
+                // 自然结束也转发，前端据此区分曲终与需要保留位置的暂停、设备丢失。
                 if let Err(err) = app.emit(FRONTEND_EVENT, &event) {
                     warn!("failed to emit player event: {err}");
                 }

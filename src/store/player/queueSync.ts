@@ -116,6 +116,8 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
   }
   lastContent = { playlist: queue, content };
   const { revision, tracks } = content;
+  // 一旦发出新请求，旧回执就不能证明后端仍在原状态（例如快速开→关）。
+  acknowledged = null;
   const requestSequence = ++sequence;
   const args = {
     // 后端的下标是队列内下标，不是曲库下标

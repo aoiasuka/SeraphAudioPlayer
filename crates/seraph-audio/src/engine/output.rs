@@ -107,20 +107,24 @@ fn exclusive_buffer_duration_hns(period_hns: i64, sample_rate: u32) -> i64 {
     let period_hns = period_hns.max(1);
     let min_periods = ((MIN_EXCLUSIVE_BUFFER_HNS + period_hns - 1) / period_hns).max(16);
     let rate = i64::from(sample_rate.max(1));
-    let period_frames = ((period_hns as f64 * rate as f64) / 10_000_000.0)
-        .round()
-        .max(1.0) as i64;
+    let period_frames = rounded_period_frames(period_hns, sample_rate) as i64;
     let total_frames = min_periods.saturating_mul(period_frames);
     ((10_000_000.0 / rate as f64 * total_frames as f64) + 0.5) as i64
+}
+
+fn rounded_period_frames(period_hns: i64, sample_rate: u32) -> u64 {
+    ((period_hns.max(1) as u64)
+        .saturating_mul(u64::from(sample_rate.max(1)))
+        .saturating_add(5_000_000)
+        / 10_000_000)
+        .max(1)
 }
 
 fn exclusive_period_frames(effective_period_hns: i64, sample_rate: u32, buffer_frames: u32) -> u32 {
     // 安全边界与写入粒度必须严格小于 buffer_frames，否则渲染循环里的
     // `frames > period_frames` 永远无法成立并静默卡死。
     let max_period = (buffer_frames / 2).max(1);
-    ((effective_period_hns.max(1) as u64).saturating_mul(u64::from(sample_rate.max(1)))
-        / 10_000_000)
-        .clamp(1, u64::from(max_period)) as u32
+    rounded_period_frames(effective_period_hns, sample_rate).min(u64::from(max_period)) as u32
 }
 
 pub(super) fn build_output_stream(
@@ -989,6 +993,11 @@ mod tests {
             let effective_period_frames =
                 exclusive_period_frames(period_hns, rate, buffer_frames as u32);
             assert!(effective_period_frames < buffer_frames as u32);
+            assert_eq!(
+                i64::from(effective_period_frames),
+                period_frames,
+                "{rate} Hz"
+            );
         }
 
         // 极端小缓冲下 period_frames 也必须严格小于 buffer_frames，防止 `frames > period_frames` 死锁

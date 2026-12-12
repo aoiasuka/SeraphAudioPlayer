@@ -134,7 +134,7 @@ export function createOutputActions(
   get: PlayerStoreGet
 ): Pick<PlayerStore, "loadDevices" | "selectDevice" | "setDriver" | "setSmtcEnabled" | "setRememberPlayback" | "setAutoUpdateCheck" | "setTaskbarButtonsEnabled" | "setTaskbarProgressEnabled" | "setTaskbarLyricsEnabled" | "setTaskbarLyricsClickThrough" | "setTaskbarLyricsPosition" | "toggleDeviceMenu" | "closeDeviceMenu"> {
   let deviceRequest = 0;
-  let outputRevision = 0;
+  let deviceRevision = 0;
   let driverRevision = 0;
   const enqueueDevice = createConfirmedQueue<string>();
   const enqueueDriver = createConfirmedQueue<PlayerStore["driverKind"]>();
@@ -189,34 +189,30 @@ export function createOutputActions(
     if (idle) void drainTaskbar();
   };
   return {
-  loadDevices: (options?: { enumerateOnly: boolean }) => {
+  loadDevices: (options) => {
     const request = ++deviceRequest;
+    const deviceAtStart = deviceRevision;
+    const driverAtStart = driverRevision;
+    const isCurrent = () => request === deviceRequest &&
+      deviceAtStart === deviceRevision && driverAtStart === driverRevision;
     return invoke<BackendDevice[]>("list_devices")
       .then(async (devices) => {
         if (request !== deviceRequest) return;
         if (!Array.isArray(devices)) return;
         const normalized = devices.map(normalizeDevice);
-        // 设备丢失时只刷新候选，不自动选中默认扬声器，更不能触发引擎重新起播。
-        if (options?.enumerateOnly) {
-          set({ devices: normalized });
-          return;
-        }
-        if (normalized.length === 0) return;
+        set({ devices: normalized });
+        if (!options?.restoreSelection || !isCurrent() || normalized.length === 0) return;
         const currentDeviceId = get().currentDeviceId;
         const currentDevice = findDeviceByCurrentId(normalized, currentDeviceId);
         const selectedDeviceId =
           currentDevice?.id ??
           normalized.find((device) => device.isDefault)?.id ??
           normalized[0]!.id;
-        set({
-          devices: normalized,
-          currentDeviceId: selectedDeviceId,
-        });
-        const revision = outputRevision;
+        set({ currentDeviceId: selectedDeviceId });
         const driver = get().driverKind;
         await sendCommandAsync("set_output_driver", { driver });
         if (
-          revision !== outputRevision || request !== deviceRequest ||
+          !isCurrent() ||
           get().currentDeviceId !== selectedDeviceId || get().driverKind !== driver
         ) return;
         await sendCommandAsync("select_output_device", { deviceId: selectedDeviceId });
@@ -235,19 +231,19 @@ export function createOutputActions(
     }
 
     const device = get().devices.find((item) => item.id === id);
-    const revision = ++outputRevision;
+    const revision = ++deviceRevision;
     set({ currentDeviceId: id, deviceMenuOpen: false });
     // 后续请求等待前项确认；旧请求成功也会推进回滚基线，但不覆盖最新界面意图。
     enqueueDevice(currentDeviceId, id,
       () => sendCommandAsync("select_output_device", { deviceId: id }),
       () => {
-        if (revision === outputRevision && get().currentDeviceId === id) {
+        if (revision === deviceRevision && get().currentDeviceId === id) {
           get().showNotification(`输出设备已切换到: ${device?.name ?? id}`);
         }
       },
       (err, confirmed) => {
         console.warn("Tauri command failed: select_output_device", err);
-        if (revision !== outputRevision || get().currentDeviceId !== id) return;
+        if (revision !== deviceRevision || get().currentDeviceId !== id) return;
         set({ currentDeviceId: confirmed });
         get().showNotification(`切换输出设备失败：${normalizeIpcError(err).message}`, "error");
       }
@@ -262,7 +258,6 @@ export function createOutputActions(
     if (get().driverKind === k) return;
     const epoch = bumpPlayEpoch();
     const revision = ++driverRevision;
-    outputRevision++;
     // M-7 / 前端 M-5：切换 driver 前先停掉正在播的 session，避免后端 same-track 优化路径
     // 残留旧 driver 配置。stop 与 set_output_driver 必须串行（await stop 后再发 driver），
     // 否则 fire-and-forget 下两条命令到后端的顺序不保证，恰好触发想避免的“切换后不切音轨”。
@@ -270,7 +265,6 @@ export function createOutputActions(
     const rollbackDriver = (err: unknown, confirmed: PlayerStore["driverKind"]) => {
       if (revision !== driverRevision || get().driverKind !== k) return;
       // 停播可能已经生效，只还原配置，不伪造播放成功或恢复旧时间。
-      outputRevision++;
       set({ driverKind: confirmed });
       get().showNotification(playbackErrorMessage(err), "error");
     };

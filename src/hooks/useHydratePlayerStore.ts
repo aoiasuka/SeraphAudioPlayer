@@ -66,7 +66,7 @@ export function useHydratePlayerStore() {
       }
       if (cancelled) return;
       restored.normalizeLibrary();
-      await guard("输出设备", () => restored.loadDevices());
+      await guard("输出设备", () => restored.loadDevices({ restoreSelection: true }));
       if (cancelled) return;
       await libraryEventsReady;
       if (cancelled) return;

@@ -376,11 +376,8 @@ export interface PlayerStore {
   ) => Promise<boolean>;
   /** 弹出保存对话框，把当前曲目歌词导出为 LRC（增强型 / 逐字 / 逐行）；成功返回 true */
   exportLyricsForCurrentTrack: (format: LrcExportFormat) => Promise<boolean>;
-  /** 仅枚举模式不改当前选择，也不向引擎下发输出配置。 */
-  loadDevices: {
-    (options: { enumerateOnly: boolean }): Promise<void>;
-    (): Promise<void>;
-  };
+  /** 默认只刷新候选设备。仅启动恢复时下发持久化的输出配置。 */
+  loadDevices: (options?: { restoreSelection: true }) => Promise<void>;
   selectDevice: (id: string) => void;
   setDriver: (k: DriverKind) => void;
   setSmtcEnabled: (enabled: boolean) => void;

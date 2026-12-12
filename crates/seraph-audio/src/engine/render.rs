@@ -4,7 +4,7 @@ use super::*;
 /// 回调本地渲染状态（F-1/F-11）：不含锁与分配，随输出流生存。
 pub(super) struct RenderState {
     pub(super) observed_generation: u32,
-    /// F-1：当前增益，每样本向目标增益（volume 或 0）以固定步长逼近。
+    /// F-1：当前增益，每帧向目标增益（volume 或 0）以固定步长逼近。
     pub(super) gain: f32,
 }
 
@@ -41,7 +41,7 @@ impl TpdfDither {
     }
 }
 
-/// F-1：每样本增益斜坡步长（~5ms 内走完全程 0→1）。
+/// F-1：每帧增益斜坡步长（~5ms 内走完全程 0→1）。
 pub(super) fn gain_ramp_step(output_rate: u32) -> f32 {
     1.0 / (GAIN_RAMP_SECONDS * output_rate.max(1) as f32)
 }
@@ -274,7 +274,7 @@ pub(super) fn render_output_u64(
 }
 
 /// 实时音频回调核心：无锁、无分配、无 IO。
-/// F-1：每样本增益斜坡——暂停/停止先 ramp 到 0 再静音（期间继续消费样本），
+/// F-1：每帧增益斜坡——暂停/停止先 ramp 到 0 再静音（期间继续消费样本），
 /// 恢复/起播/seek 后从 0 ramp-in，音量变化按步长逼近，消除硬切爆音与 zipper noise。
 /// 审2-1：消费严格按帧（output_channels 个样本）对齐——ramp-out 停止消费、
 /// 缓冲濒空等任何中断都只发生在帧边界。此前逐样本中断会让 ring 停在半帧位置，
@@ -318,37 +318,31 @@ pub(super) fn render_output<T>(
     let mut consumed = 0_usize;
     let mut missing_frames = 0_usize;
     for frame in data.chunks_mut(channels) {
-        // 帧边界判定 ramp-out 完成：帧内即使 gain 中途到 0 也消费完整帧，
-        // 多消费的 ≤channels-1 个静音级样本对听感无影响，但保住了帧对齐。
+        // 淡出完成后停止消费，保留暂停位置。
         if silenced && state.gain <= 0.0 {
             for sample in frame.iter_mut() {
                 write_sample(sample, 0.0);
             }
             continue;
         }
+        state.gain = ramp_gain(state.gain, target, step);
         // 不足一整帧的可用样本：整帧输出静音且完全不消费（保持帧对齐）。
         // 旧代样本残留只可能位于 ring 头部且已被上面的批量清扫移除，
         // 因此 slots() 即有效样本数的可靠下界。
         if consumer.slots() < channels {
-            if silenced {
-                for sample in frame.iter_mut() {
-                    state.gain = ramp_gain(state.gain, target, step);
-                    write_sample(sample, 0.0);
-                }
-            } else {
+            if !silenced {
                 missing_frames += 1;
                 // AUD-09：缺样期间增益归零，数据恢复后自然走 5 ms 淡入。
                 // 此前增益在输出静音时继续爬到目标音量，解码跟不上导致的短暂断流结束后，
                 // 波形从静音直接跳到满幅，可能有一声爆音。
                 state.gain = 0.0;
-                for sample in frame.iter_mut() {
-                    write_sample(sample, 0.0);
-                }
+            }
+            for sample in frame.iter_mut() {
+                write_sample(sample, 0.0);
             }
             continue;
         }
         for sample in frame.iter_mut() {
-            state.gain = ramp_gain(state.gain, target, step);
             let value = loop {
                 match consumer.pop() {
                     Ok(queued) => {

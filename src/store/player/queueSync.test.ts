@@ -109,6 +109,44 @@ describe("后端下一首预览", () => {
     expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["toggleLoop", "loopMode", false],
+    ["toggleLoop", "loopMode", true],
+    ["toggleShuffle", "shuffleMode", false],
+    ["toggleShuffle", "shuffleMode", true],
+  ] as const)("%s 快速开关仍下发最后一次关闭（%s，乱序回执 %s）", async (toggle, mode, reverse) => {
+    const off = { ...preview, shuffleMode: false };
+    set({ loopMode: false, shuffleMode: false });
+    invokeMock.mockResolvedValueOnce(off);
+    await syncPlaybackQueue(get, set);
+    const enable = deferred<PlaybackQueuePreview>();
+    const disable = deferred<PlaybackQueuePreview>();
+    invokeMock.mockReturnValueOnce(enable.promise).mockReturnValueOnce(disable.promise);
+    get()[toggle]();
+    const first = syncPlaybackQueue(get, set);
+    get()[toggle]();
+    const second = syncPlaybackQueue(get, set);
+    const args = invokeMock.mock.calls.map(([, payload]) => payload!);
+    expect(args.map((payload) => payload[mode])).toEqual([false, true, false]);
+    const sequences = args.map((payload) => (payload.sync as { sequence: number }).sequence);
+    expect(sequences[2]).toBeGreaterThan(sequences[1]!);
+    const on = { ...off, shuffleMode: mode === "shuffleMode", nextTrackId: "b" };
+    if (reverse) {
+      disable.resolve(off);
+      await second;
+      enable.resolve(on);
+    } else {
+      enable.resolve(on);
+      await first;
+      disable.resolve(off);
+    }
+    await Promise.all([first, second]);
+    await syncPlaybackQueue(get, set);
+    expect(invokeMock).toHaveBeenCalledTimes(3);
+    expect(get()[mode]).toBe(false);
+    expect(get().playbackQueuePreview).toEqual(off);
+  });
+
   it("切歌只同步选择，曲库内容变化才发送 tracks", async () => {
     await syncPlaybackQueue(get, set);
     const initial = invokeMock.mock.calls[0]![1]!;
