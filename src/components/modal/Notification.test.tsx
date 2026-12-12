@@ -84,5 +84,5 @@ it("UI4-03：历史有条数上限", () => {
   for (let index = 0; index < 80; index += 1) showNotification(`第 ${index} 条`);
   const history = usePlayerStore.getState().notificationHistory;
   expect(history).toHaveLength(50);
-  expect(history[0].text).toBe("第 79 条");
+  expect(history[0]!.text).toBe("第 79 条");
 });

@@ -28,12 +28,12 @@ describe("sanitizeUserPlaylists", () => {
       expect(Array.isArray(playlist.trackIds)).toBe(true);
       expect(() => playlist.trackIds.includes("a")).not.toThrow();
     }
-    expect(state.userPlaylists[1].trackIds).toEqual([]);
+    expect(state.userPlaylists[1]!.trackIds).toEqual([]);
     // 数组内的非字符串项被过滤掉
-    expect(state.userPlaylists[2].trackIds).toEqual(["x", "y"]);
+    expect(state.userPlaylists[2]!.trackIds).toEqual(["x", "y"]);
     // 缺 name 时给默认名,不留 undefined
-    expect(state.userPlaylists[1].name).toBe("缺 trackIds");
-    expect(state.userPlaylists[2].name).toBe("未命名歌单");
+    expect(state.userPlaylists[1]!.name).toBe("缺 trackIds");
+    expect(state.userPlaylists[2]!.name).toBe("未命名歌单");
   });
 
   it("非数组输入退化为空数组", () => {

@@ -20,7 +20,7 @@ export function ImmersiveAnalysis() {
   const analysis = useImmersiveAnalysis(playing, frozen, qualityMode);
   const cycleQuality = () => {
     const next = QUALITY_MODES[(QUALITY_MODES.indexOf(qualityMode) + 1) % QUALITY_MODES.length];
-    setQualityMode(next);
+    setQualityMode(next ?? "auto");
   };
   return (
     <div className="immersive-analysis">

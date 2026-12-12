@@ -397,3 +397,19 @@ fn dispatch_button(id: u16) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn button_tooltip_is_terminated_and_hidden_flag_is_explicit() {
+        let button = thumb_button(BTN_NEXT, HICON::default(), &"词".repeat(300), false);
+        assert_eq!(button.iId, u32::from(BTN_NEXT));
+        assert_eq!(button.szTip[259], 0);
+        assert_eq!(button.dwFlags, THBF_HIDDEN);
+        assert_eq!(
+            thumb_button(BTN_PREV, HICON::default(), "上一首", true).dwFlags,
+            THBF_ENABLED
+        );
+    }
+}

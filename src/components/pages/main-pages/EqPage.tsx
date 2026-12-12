@@ -42,23 +42,29 @@ export function responseCurveRange(response: readonly number[]) {
 
 /** 频响曲线 SVG。横轴 log 频率，纵轴默认 ±15 dB，超出时自动放大。 */
 function ResponseCurve({ preamp, bands }: { preamp: number; bands: EqBand[] }) {
+  const sampleRateText = usePlayerStore((s) => s.currentTrack()?.sampleRate);
+  const rawSampleRate = usePlayerStore((s) => s.currentTrack()?.audioSpec?.sampleRate);
+  const parsedRate = Number.parseFloat(sampleRateText ?? "");
+  const sampleRate = rawSampleRate && rawSampleRate > 0 ? rawSampleRate
+    : Number.isFinite(parsedRate) && parsedRate > 0
+      ? parsedRate * (/kHz/i.test(sampleRateText ?? "") ? 1000 : 1) : 48_000;
   const width = 640;
   const height = 150;
   const { path, dbRange } = useMemo(() => {
     const points = logFreqPoints(160);
-    const response = combinedResponseDb(preamp, bands, points);
+    const response = combinedResponseDb(preamp, bands, points, sampleRate);
     const dbRange = responseCurveRange(response);
     const logMin = Math.log10(20);
     const logMax = Math.log10(20_000);
     const d = response
       .map((db, index) => {
-        const x = ((Math.log10(points[index]) - logMin) / (logMax - logMin)) * width;
+        const x = ((Math.log10(points[index]!) - logMin) / (logMax - logMin)) * width;
         const y = height / 2 - (Math.max(-dbRange, Math.min(dbRange, db)) / dbRange) * (height / 2);
         return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
     return { path: d, dbRange };
-  }, [preamp, bands]);
+  }, [preamp, bands, sampleRate]);
 
   const gridFreqs = [100, 1000, 10000];
   const logMin = Math.log10(20);

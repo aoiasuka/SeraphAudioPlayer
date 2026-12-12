@@ -64,7 +64,7 @@ export function PlaylistsPage() {
   );
   const cards = useMemo(() => [
     {
-      title: "Hi-Res 本地精选",
+      title: "本地音乐",
       count: localCount,
       view: "local" as LibraryView,
       icon: Music2,

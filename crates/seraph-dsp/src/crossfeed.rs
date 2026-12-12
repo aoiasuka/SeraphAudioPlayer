@@ -52,25 +52,24 @@ impl OnePole {
 /// Crossfeed 处理器。
 #[derive(Debug, Clone, Default)]
 pub struct Crossfeed {
-    enabled: bool,
-    amount: f32,
     alpha: f32,
     lp_left: OnePole,
     lp_right: OnePole,
     // 混入对侧的量；直达声减去同样多的「本侧低通」，见 process_interleaved
     cross_gain: f32,
+    target_gain: f32,
+    target_alpha: f32,
+    ramp_remaining: usize,
 }
 
 impl Crossfeed {
     pub fn configure(&mut self, settings: &CrossfeedSettings, sample_rate: f32) {
-        self.enabled = settings.enabled;
         // NaN 兜底：NaN.clamp 传播 NaN，会经 cross_gain / alpha 污染整条输出
         let amount = if settings.amount.is_finite() {
             settings.amount.clamp(0.0, 1.0)
         } else {
             0.0
         };
-        self.amount = amount;
         // L-5（2026-08-16 审查）：上界先兜底到不小于下界——f32::clamp 在
         // min > max 时 panic（sample_rate < 202 触发）。这是 pub API，
         // 退化采样率不该炸掉调用方。
@@ -83,12 +82,21 @@ impl Crossfeed {
         let cutoff = cutoff_raw.clamp(100.0, cutoff_hi);
         // 一阶低通系数：alpha = 1 - exp(-2π fc / fs)
         let x = (-2.0 * std::f32::consts::PI * cutoff / sample_rate.max(1.0)).exp();
-        self.alpha = (1.0 - x).clamp(0.0, 1.0);
-        self.cross_gain = amount * 0.5;
+        let alpha = (1.0 - x).clamp(0.0, 1.0);
+        let gain = if settings.enabled { amount * 0.5 } else { 0.0 };
+        if self.alpha == 0.0 {
+            self.alpha = alpha;
+        }
+        if gain != self.target_gain || alpha != self.target_alpha {
+            self.target_gain = gain;
+            self.target_alpha = alpha;
+            // 逐帧插值，跨 packet 保持；开关、强度与截止频率都在 5ms 内平滑过渡。
+            self.ramp_remaining = (sample_rate.max(1.0) * 0.005).ceil().max(1.0) as usize;
+        }
     }
 
     pub fn is_active(&self) -> bool {
-        self.enabled && self.amount > 1.0e-4
+        self.cross_gain != 0.0 || self.target_gain != 0.0
     }
 
     /// 就地处理立体声交错样本；非立体声或未启用时直接返回。
@@ -102,6 +110,16 @@ impl Crossfeed {
             }
             let left = frame[0];
             let right = frame[1];
+            if self.ramp_remaining > 0 {
+                let remaining = self.ramp_remaining as f32;
+                self.cross_gain += (self.target_gain - self.cross_gain) / remaining;
+                self.alpha += (self.target_alpha - self.alpha) / remaining;
+                self.ramp_remaining -= 1;
+                if self.ramp_remaining == 0 {
+                    self.cross_gain = self.target_gain;
+                    self.alpha = self.target_alpha;
+                }
+            }
             // 对侧信号先经低通（模拟头部遮蔽高频）
             let low_r = self.lp_right.process(self.alpha, right);
             let low_l = self.lp_left.process(self.alpha, left);
@@ -125,6 +143,29 @@ impl Crossfeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabling_crossfeed_ramps_across_packets_then_becomes_passthrough() {
+        let mut cf = Crossfeed::default();
+        let mut settings = CrossfeedSettings {
+            enabled: true,
+            amount: 1.0,
+            cutoff_hz: 700.0,
+        };
+        cf.configure(&settings, 48_000.0);
+        cf.process_interleaved(&mut vec![0.5; 480], 2);
+        assert_eq!(cf.cross_gain, 0.5);
+        settings.enabled = false;
+        cf.configure(&settings, 48_000.0);
+        cf.process_interleaved(&mut vec![0.5; 120], 2);
+        assert!(cf.cross_gain > 0.0 && cf.cross_gain < 0.5);
+        assert!(cf.is_active());
+        cf.process_interleaved(&mut vec![0.5; 360], 2);
+        assert!(!cf.is_active());
+        let mut frame = [0.7, -0.2];
+        cf.process_interleaved(&mut frame, 2);
+        assert_eq!(frame, [0.7, -0.2]);
+    }
 
     #[test]
     fn disabled_crossfeed_is_passthrough() {

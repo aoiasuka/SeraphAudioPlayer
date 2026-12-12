@@ -163,7 +163,7 @@ describe("设备菜单", () => {
 describe("「下一首」卡片", () => {
   it("是一个可聚焦的按钮，点击切到下一首", () => {
     const playNextPreview = vi.fn();
-    usePlayerStore.setState({ playNextPreview, nextTrackPreview: () => TRACKS[1] });
+    usePlayerStore.setState({ playNextPreview, nextTrackPreview: () => TRACKS[1]! });
     render(<UpNextCard />);
     const button = screen.getByRole("button", { name: /^播放下一首：First Love/ });
     fireEvent.click(button);

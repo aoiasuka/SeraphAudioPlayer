@@ -88,7 +88,7 @@ describe("流媒体页 · 多 P 视频导入（BILI-05）", () => {
     submitSingle(input);
 
     await waitFor(() => expect(actions.importBilibiliAudio).toHaveBeenCalledTimes(1));
-    expect(actions.importBilibiliAudio.mock.calls[0][0]).toBe(input);
+    expect(actions.importBilibiliAudio.mock.calls[0]![0]!).toBe(input);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -240,7 +240,7 @@ describe("流媒体页 · 多 P 视频导入（BILI-05）", () => {
     expect(screen.getByRole("button", { name: "批量" })).toBeInTheDocument();
     const cancelButtons = screen.getAllByRole("button", { name: "取消" });
     expect(cancelButtons).toHaveLength(1);
-    fireEvent.click(cancelButtons[0]);
+    fireEvent.click(cancelButtons[0]!);
     expect(actions.cancelBilibiliFavoritesImport).toHaveBeenCalledTimes(1);
   });
 

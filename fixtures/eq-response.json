@@ -1,0 +1,822 @@
+[
+  {
+    "sampleRate": 44100,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "peaking",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -1.994829842093203,
+      -1.8713574862137938,
+      3.9903073322445928,
+      -4.8400308548093065,
+      -2.063550331160283
+    ]
+  },
+  {
+    "sampleRate": 44100,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "lowshelf",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      3.999994450333436,
+      3.9992425699009515,
+      0.9903073322445867,
+      -4.998979656865297,
+      -2.077509426501236
+    ]
+  },
+  {
+    "sampleRate": 44100,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "highshelf",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -2.000002013260917,
+      -1.9994316881539693,
+      0.9903073322446111,
+      0.9989796568653002,
+      3.922471550004235
+    ]
+  },
+  {
+    "sampleRate": 44100,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "lowpass",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -2.0000055176695977,
+      -2.0005520779884196,
+      -5.021304391817413,
+      -43.13260379685594,
+      -61.43617195028601
+    ]
+  },
+  {
+    "sampleRate": 44100,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "highpass",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -69.98821513123058,
+      -42.02967940581614,
+      -5.021304391817429,
+      -5.000700198367654,
+      -2.077526797328883
+    ]
+  },
+  {
+    "sampleRate": 48000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "peaking",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -1.9948272590916003,
+      -1.871294210109896,
+      3.9899170135316986,
+      -4.833771592671678,
+      -2.0851416357996952
+    ]
+  },
+  {
+    "sampleRate": 48000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "lowshelf",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      3.999994297853492,
+      3.999238109270633,
+      0.9899170135317725,
+      -4.99889866350943,
+      -2.103701421307205
+    ]
+  },
+  {
+    "sampleRate": 48000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "highshelf",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -2.000002162781528,
+      -1.9994347799596897,
+      0.9899170135316482,
+      0.9988986635094137,
+      3.8962666728730193
+    ]
+  },
+  {
+    "sampleRate": 48000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "lowpass",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -2.000005669952596,
+      -2.0005563195943603,
+      -5.0216947105302765,
+      -42.79715470591346,
+      -58.9849798334933
+    ]
+  },
+  {
+    "sampleRate": 48000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "highpass",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -69.98362580642402,
+      -42.02513815179738,
+      -5.021694710530314,
+      -5.0007550983479625,
+      -2.103730037141304
+    ]
+  },
+  {
+    "sampleRate": 96000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "peaking",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -1.9948167842344342,
+      -1.8710376254202168,
+      3.988280195019131,
+      -4.807671299066405,
+      -2.2033385908980767
+    ]
+  },
+  {
+    "sampleRate": 96000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "lowshelf",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      3.999993659949244,
+      3.9992195227877376,
+      0.9882801950190002,
+      -4.998527115362126,
+      -2.244934449545578
+    ]
+  },
+  {
+    "sampleRate": 96000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "highshelf",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -2.000002788648214,
+      -1.9994477985208208,
+      0.988280195019268,
+      0.9985271153621507,
+      3.754919522858702
+    ]
+  },
+  {
+    "sampleRate": 96000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "lowpass",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -2.0000063070522645,
+      -2.0005740151188363,
+      -5.023331529042759,
+      -41.52175637678354,
+      -52.10128729420235
+    ]
+  },
+  {
+    "sampleRate": 96000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "highpass",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -69.9650068165747,
+      -42.00671481785163,
+      -5.0233315290428004,
+      -5.001006679872475,
+      -2.2450607903501525
+    ]
+  },
+  {
+    "sampleRate": 192000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "peaking",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -1.9948141688696386,
+      -1.8709735660002589,
+      3.9878585100452484,
+      -4.800985684808184,
+      -2.2405887256667616
+    ]
+  },
+  {
+    "sampleRate": 192000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "lowshelf",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      3.9999934960077406,
+      3.9992147633104143,
+      0.9878585100444333,
+      -4.9984231414665095,
+      -2.2888176609625104
+    ]
+  },
+  {
+    "sampleRate": 192000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "highshelf",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -2.0000029495764142,
+      -1.999451163666913,
+      0.9878585100461563,
+      0.9984231414665343,
+      3.7109880315581845
+    ]
+  },
+  {
+    "sampleRate": 192000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "lowpass",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -2.000006470790236,
+      -2.000578551471414,
+      -5.023753214017418,
+      -41.22274494915135,
+      -50.855586938452326
+    ]
+  },
+  {
+    "sampleRate": 192000,
+    "preamp": -2,
+    "bands": [
+      {
+        "kind": "highpass",
+        "freq": 1000,
+        "gain": 6,
+        "q": 0.707,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 8000,
+        "gain": -3,
+        "q": 2,
+        "enabled": true
+      },
+      {
+        "kind": "peaking",
+        "freq": 200,
+        "gain": 12,
+        "q": 1,
+        "enabled": false
+      }
+    ],
+    "freqs": [
+      20,
+      100,
+      1000,
+      8000,
+      16000
+    ],
+    "expected": [
+      -69.96035643885398,
+      -42.00211346148189,
+      -5.023753214015724,
+      -5.001077020139215,
+      -2.2889850126464713
+    ]
+  }
+]

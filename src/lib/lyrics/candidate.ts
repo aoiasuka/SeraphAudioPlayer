@@ -17,7 +17,7 @@ export function describeCandidate(lyrics: LyricLine[]): CandidateCapabilities {
   let translation = false;
   let roman = false;
   for (let index = 0; index < lyrics.length; index += 1) {
-    const line = lyrics[index];
+    const line = lyrics[index]!;
     if (line.words && line.words.length > 0) wordSynced = true;
     if (line.translations && line.translations.length > 0) translation = true;
     if (line.roman) roman = true;

@@ -64,7 +64,7 @@ function DeleteConfirmation({ request }: { request: DeleteTracksRequest }) {
             范围：{request.scope} · {tracks.length} 首
           </p>
           {tracks.length === 1 && (
-            <p className="mt-1 break-words font-serif text-sm text-ink">「{tracks[0].title}」</p>
+            <p className="mt-1 break-words font-serif text-sm text-ink">「{tracks[0]!.title}」</p>
           )}
         </div>
         <div className="space-y-2 border-[1.5px] border-line bg-card p-3 font-tw text-xs leading-relaxed text-ink2">

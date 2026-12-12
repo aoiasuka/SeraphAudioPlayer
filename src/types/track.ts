@@ -105,6 +105,14 @@ export interface OnlineLyricsCandidate {
 
 export interface Track {
   id: string;
+  contentFingerprint?: string;
+  audioSpec?: {
+    bitDepth: number | null;
+    sampleRate: number | null;
+    bitrateBps: number | null;
+    channels: number | null;
+    sizeBytes: number;
+  };
   title: string;
   artist: string;
   album: string;

@@ -76,7 +76,11 @@ pub(crate) fn is_https_url_with_host_suffix(raw: &str, suffixes: &[&str]) -> boo
     let Ok(url) = reqwest::Url::parse(raw.trim()) else {
         return false;
     };
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some_and(|port| port != 443)
+    {
         return false;
     }
     let Some(host) = url.host_str() else {
@@ -128,7 +132,11 @@ pub(crate) fn is_public_https_url(raw: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(raw.trim()) else {
         return false;
     };
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || url.port_or_known_default() != Some(443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return false;
     }
     let Some(host) = url.host_str() else {
@@ -312,6 +320,8 @@ mod tests {
             "https://printer.local/x",
             "https://db.internal/x",
             "https://user@amlldb.bikonoo.com/x",
+            "https://amlldb.bikonoo.com:8443/x",
+            "https://amlldb.bikonoo.com:80/x",
         ] {
             assert!(
                 !is_public_https_url(url),

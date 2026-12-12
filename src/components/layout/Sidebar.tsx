@@ -67,7 +67,7 @@ export function Sidebar() {
           SERAPH<span className="text-stamp">_</span>
         </h2>
         <p className="font-tw text-[10px] text-ink2 mt-0.5 tracking-widest">
-          AUDIO ARCHIVE SYSTEM v2.0
+          SERAPH AUDIO PLAYER
         </p>
       </div>
 

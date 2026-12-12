@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from "react";
 import { recallView, rememberView } from "@/lib/viewMemory";
 
 /**
@@ -69,5 +69,13 @@ export function useVirtualRows(
     scrollRef.current?.scrollTo({ top: 0 });
   };
 
-  return { scrollRef, onScroll, scrollToTop, ...range };
+  const scrollTo = useCallback((top: number) => {
+    const next = Math.max(0, top);
+    setScrollTop(next);
+    rememberView(scrollKey, next);
+    pendingRestore.current = null;
+    scrollRef.current?.scrollTo({ top: next });
+  }, [scrollKey]);
+
+  return { scrollRef, onScroll, scrollToTop, scrollTo, ...range };
 }

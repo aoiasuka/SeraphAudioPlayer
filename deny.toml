@@ -1,0 +1,16 @@
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# 同仓库 path 依赖由锁文件与统一 workspace 版本管理，不是注册表通配依赖。
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

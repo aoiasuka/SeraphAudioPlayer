@@ -37,7 +37,7 @@ describe("groupLyricsByTime", () => {
   it("merges same-timestamp lines into one group (bilingual lyrics)", () => {
     const groups = groupLyricsByTime([line(5000, "原文"), line(5005, "译文"), line(9000, "下一句")]);
     expect(groups).toHaveLength(2);
-    expect(groups[0].lines.map((l) => l.text)).toEqual(["原文", "译文"]);
+    expect(groups[0]!.lines.map((l) => l.text)).toEqual(["原文", "译文"]);
   });
 
   it("handles empty input", () => {
@@ -68,7 +68,7 @@ describe("groupLyricsByTime", () => {
       ["第二句"],
       ["编曲：某人"],
     ]);
-    expect(groups[0].lines.every((l) => l.role === "credit")).toBe(true);
+    expect(groups[0]!.lines.every((l) => l.role === "credit")).toBe(true);
   });
 
   it("和声挂到起点落在其范围内的主句；主句已结束或没有主句时自成一组", () => {
@@ -86,10 +86,10 @@ describe("groupLyricsByTime", () => {
       [["无结束时间的主句"], ["(still)"]],
     ]);
     // 组结束时间含和声
-    expect(groupEnd(groups[0])).toBe(4000);
-    expect(groupHasWordTiming(groups[0])).toBe(false);
-    groups[0].background[0].words = [{ startMs: 2000, endMs: 3500, text: "(oh)" }];
-    expect(groupHasWordTiming(groups[0])).toBe(true);
+    expect(groupEnd(groups[0]!)).toBe(4000);
+    expect(groupHasWordTiming(groups[0]!)).toBe(false);
+    groups[0]!.background[0]!.words = [{ startMs: 2000, endMs: 3500, text: "(oh)" }];
+    expect(groupHasWordTiming(groups[0]!)).toBe(true);
     expect(groupHasWordTiming(undefined)).toBe(false);
   });
 });
@@ -167,7 +167,7 @@ describe("resolveVisibleGroups / activeVisibleIndex（隐藏句不并入上一�
   it("中间一句被隐藏：播放到该句区间返回 -1，下一句返回正确的 visible 下标", () => {
     const resolved = resolveVisibleGroups([line(0, "第一句"), hidden(10_000, "作词：某人"), line(20_000, "第三句")]);
     expect(resolved.all).toHaveLength(3);
-    expect(resolved.visible.map((g) => g.lines[0].text)).toEqual(["第一句", "第三句"]);
+    expect(resolved.visible.map((g) => g.lines[0]!.text)).toEqual(["第一句", "第三句"]);
     expect(resolved.visibleIndexOfAll).toEqual([0, -1, 1]);
     expect(activeVisibleIndex(resolved, 5000)).toBe(0);
     expect(activeVisibleIndex(resolved, 10_000)).toBe(-1);
@@ -193,9 +193,9 @@ describe("resolveVisibleGroups / activeVisibleIndex（隐藏句不并入上一�
 
   it("同一组里部分行隐藏时保留可见行且不改组时间；无隐藏行时复用原组对象", () => {
     const resolved = resolveVisibleGroups([line(5000, "原文"), hidden(5005, "译文"), line(9000, "下一句")]);
-    expect(resolved.visible[0].lines.map((l) => l.text)).toEqual(["原文"]);
-    expect(resolved.visible[0].startMs).toBe(5000);
-    expect(resolved.visible[1]).toBe(resolved.all[1]);
+    expect(resolved.visible[0]!.lines.map((l) => l.text)).toEqual(["原文"]);
+    expect(resolved.visible[0]!.startMs).toBe(5000);
+    expect(resolved.visible[1]!).toBe(resolved.all[1]!);
     expect(activeVisibleIndex(resolved, 6000)).toBe(0);
   });
 
@@ -208,7 +208,7 @@ describe("resolveVisibleGroups / activeVisibleIndex（隐藏句不并入上一�
       { startMs: 20_000, endMs: 21_000, text: "(ah)", role: "background" },
     ]);
     expect(resolved.visibleIndexOfAll).toEqual([-1, 0]);
-    expect(resolved.visible[0].background.map((l) => l.text)).toEqual(["(ah)"]);
+    expect(resolved.visible[0]!.background.map((l) => l.text)).toEqual(["(ah)"]);
     expect(activeVisibleIndex(resolved, 5000)).toBe(-1);
     expect(activeVisibleIndex(resolved, 19_000)).toBe(0);
   });
@@ -320,8 +320,8 @@ describe("2026-09-22 audit", () => {
     const ts = { startMs: 5000, text: "hello" };
     const groups = groupLyricsByTime([roman, orig, ts]);
     expect(groups).toHaveLength(1);
-    expect(groups[0].lines.map((l) => l.text)).toEqual(["konnichiwa", "kon ni chi wa", "hello"]);
+    expect(groups[0]!.lines.map((l) => l.text)).toEqual(["konnichiwa", "kon ni chi wa", "hello"]);
     const plain = groupLyricsByTime([{ startMs: 1, text: "a" }, { startMs: 1, text: "b" }]);
-    expect(plain[0].lines.map((l) => l.text)).toEqual(["a", "b"]);
+    expect(plain[0]!.lines.map((l) => l.text)).toEqual(["a", "b"]);
   });
 });

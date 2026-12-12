@@ -74,7 +74,7 @@ export function WaveformProgress() {
     let target: number;
     if (e.key === "Home") target = 0;
     else if (e.key === "End") target = track.duration;
-    else if (e.key in steps) target = currentTime + steps[e.key];
+    else if (e.key in steps) target = currentTime + (steps[e.key] ?? 0);
     else return;
     e.preventDefault();
     seek(Math.max(0, Math.min(track.duration, target)));

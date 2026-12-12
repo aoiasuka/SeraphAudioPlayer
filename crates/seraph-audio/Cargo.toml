@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
+publish = false
 description = "Seraph audio player — audio backend abstraction (WASAPI, ASIO, CoreAudio, ALSA)"
 
 [dependencies]
@@ -15,7 +16,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
 rtrb = { workspace = true }
-cpal = "0.15"
+cpal = "0.17"
 
 [target.'cfg(windows)'.dependencies]
-wasapi = "0.23"
+wasapi = "0.25"

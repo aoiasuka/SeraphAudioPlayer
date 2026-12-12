@@ -8,6 +8,28 @@ use std::fs;
 
 mod deletion_tests;
 
+#[test]
+fn reimport_renamed_local_track_keeps_existing_id_and_raw_spec() {
+    let mut old = test_imported_track("local-legacy", "C:/old.wav", "A");
+    old.content_fingerprint = Some("same-content".into());
+    let mut new = test_imported_track("local-new-hash", "C:/renamed.wav", "A");
+    new.content_fingerprint = old.content_fingerprint.clone();
+    new.audio_spec = Some(AudioSpec {
+        sample_rate: Some(96_000),
+        bit_depth: Some(24),
+        size_bytes: 123,
+        ..Default::default()
+    });
+    let merged = merge_cached_tracks(vec![old], &[new]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].id, "local-legacy");
+    assert_eq!(merged[0].path, "C:/renamed.wav");
+    assert_eq!(
+        merged[0].audio_spec.as_ref().unwrap().sample_rate,
+        Some(96_000)
+    );
+}
+
 struct TestLibraryDir(PathBuf);
 
 #[test]
@@ -826,12 +848,15 @@ fn local_track_ids_are_pinned() {
         "非 ASCII 字母不折叠大小写（与历史行为一致）"
     );
 
-    // 导入路径算出来的就是这个 ID
+    // 新导入使用内容指纹；上述旧路径 ID 仍固定，重导入迁移保留旧 ID。
     let dir = TestLibraryDir::new();
     let path = dir.0.join("Pinned.dsf");
     write_test_dsf(&path);
     let track = track_from_path(&path, None).unwrap();
-    assert_eq!(track.id, local_track_id(&path.to_string_lossy()));
+    assert_eq!(
+        track.id,
+        format!("local-{}", content_fingerprint(&path).unwrap())
+    );
 
     // 封面文件名是内容的稳定哈希
     let art = CoverArt {
@@ -1254,6 +1279,8 @@ fn errors_when_applying_lyrics_to_missing_track() {
 
 fn test_imported_track(id: &str, path: &str, title: &str) -> ImportedTrack {
     ImportedTrack {
+        content_fingerprint: None,
+        audio_spec: None,
         id: id.into(),
         title: title.into(),
         artist: "Artist".into(),

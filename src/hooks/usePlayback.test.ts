@@ -51,10 +51,10 @@ describe("切歌时的歌词时间轴", () => {
     renderHook(usePlayback);
     expect([...pending.keys()]).toEqual(["a"]);
     act(() => { usePlayerStore.setState({ currentTrackIndex: 1 }); });
-    await act(async () => { pending.get("a")!({ ...a, lyrics: lyricDocument([{ startMs: 1000, text: "旧曲目" }]) }); });
-    expect(usePlayerStore.getState().playlist[0].lyrics.lines).toEqual([]);
-    await act(async () => { pending.get("b")!({ ...b, lyrics: lyricDocument([{ startMs: 2000, text: "当前曲目" }]) }); });
-    expect(usePlayerStore.getState().currentTrack()?.lyrics.lines[0].text).toBe("当前曲目");
+    await act(async () => { pending.get("a")!({ ...a!, lyrics: lyricDocument([{ startMs: 1000, text: "旧曲目" }]) }); });
+    expect(usePlayerStore.getState().playlist[0]!.lyrics.lines).toEqual([]);
+    await act(async () => { pending.get("b")!({ ...b!, lyrics: lyricDocument([{ startMs: 2000, text: "当前曲目" }]) }); });
+    expect(usePlayerStore.getState().currentTrack()?.lyrics.lines[0]!.text).toBe("当前曲目");
     expect(usePlayerStore.getState().currentTrack()?.lyricsLoaded).toBe(true);
     expect([...pending.keys()]).toEqual(["a", "b"]);
   });
@@ -69,7 +69,7 @@ describe("切歌时的歌词时间轴", () => {
     act(() => { usePlayerStore.setState((state) => ({ playlist: state.playlist.map((track) =>
       track === old ? { ...track, lyrics: lyricDocument([{ startMs: 1000, text: "用户版本" }]), lyricsLoaded: true } : track) })); });
     await act(async () => { complete({ ...old, lyrics: lyricDocument([{ startMs: 1000, text: "迟到版本" }]) }); });
-    expect(usePlayerStore.getState().currentTrack()?.lyrics.lines[0].text).toBe("用户版本");
+    expect(usePlayerStore.getState().currentTrack()?.lyrics.lines[0]!.text).toBe("用户版本");
   });
 
   it("跳转失败保留播放态并立即回滚进度", () => {

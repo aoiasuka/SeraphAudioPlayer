@@ -1,3 +1,4 @@
+import { VISUALIZER_POLL_INTERVAL_MS } from "@/lib/analysis/polling";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   binFreq,
@@ -64,7 +65,7 @@ import { usePlayerStore } from "@/store/player";
 import { useImmersiveStore } from "@/store/immersive";
 import { AnalysisLayoutEditor } from "./AnalysisLayoutEditor";
 
-const POLL_INTERVAL_MS = 16; // ~60fps 数据泵
+const POLL_INTERVAL_MS = VISUALIZER_POLL_INTERVAL_MS;
 const PAGE_TRAIL_SLOTS = Math.ceil(280 / POLL_INTERVAL_MS) * 2 + 2;
 
 const fmt1 = (value: number | null) => (value === null ? "--.-" : value.toFixed(1));
@@ -250,21 +251,21 @@ function computeWideLayout(panels: Record<AnalysisPanelId, boolean>): WideLayout
   let rowsTemplate = "minmax(0,1fr)";
   if (right.length === 4) {
     rowsTemplate = "minmax(0,1fr) minmax(0,0.55fr) minmax(0,1fr)";
-    place[right[0]] = at(span, "1");
-    place[right[1]] = at(span, "2");
-    place[right[2]] = at(String(c1), "3");
-    place[right[3]] = at(String(c2), "3");
+    place[right[0]!] = at(span, "1");
+    place[right[1]!] = at(span, "2");
+    place[right[2]!] = at(String(c1), "3");
+    place[right[3]!] = at(String(c2), "3");
   } else if (right.length === 3) {
     rowsTemplate = "minmax(0,1.15fr) minmax(0,1fr)";
-    place[right[0]] = at(span, "1");
-    place[right[1]] = at(String(c1), "2");
-    place[right[2]] = at(String(c2), "2");
+    place[right[0]!] = at(span, "1");
+    place[right[1]!] = at(String(c1), "2");
+    place[right[2]!] = at(String(c2), "2");
   } else if (right.length === 2) {
     rowsTemplate = "minmax(0,1fr) minmax(0,1fr)";
-    place[right[0]] = at(span, "1");
-    place[right[1]] = at(span, "2");
+    place[right[0]!] = at(span, "1");
+    place[right[1]!] = at(span, "2");
   } else if (right.length === 1) {
-    place[right[0]] = at(span, "1");
+    place[right[0]!] = at(span, "1");
   }
   const rowCount = right.length === 4 ? 3 : right.length >= 2 ? 2 : 1;
 
@@ -559,7 +560,7 @@ export function AnalysisPage() {
         spectrumMeta.current.textContent =
           bin === null
             ? `${ANALYSIS_BIN_COUNT} BANDS · 20Hz–20kHz`
-            : `${formatFreq(binFreq(bin, ANALYSIS_BIN_COUNT))} Hz · ${view.spectrumDb[bin].toFixed(1)} dB`;
+            : `${formatFreq(binFreq(bin, ANALYSIS_BIN_COUNT))} Hz · ${(view.spectrumDb[bin] ?? SPECTRUM_DB_FLOOR).toFixed(1)} dB`;
       }
     };
 
@@ -594,7 +595,7 @@ export function AnalysisPage() {
         trail.push({ points: view.stereo.pts, capturedAtMs: nowMs });
         if (trail.length > PAGE_TRAIL_SLOTS) trail.shift();
       }
-      while (trail.length > 0 && nowMs - trail[0].capturedAtMs > 280) {
+      while (trail.length > 0 && nowMs - trail[0]!.capturedAtMs > 280) {
         trail.shift();
       }
 
@@ -1245,6 +1246,19 @@ export function AnalysisPage() {
                   className="absolute inset-0 h-full w-full cursor-crosshair"
                   role="img"
                   aria-label="实时频谱曲线，对数频轴 20Hz 至 20kHz，含峰值保持虚线"
+                  tabIndex={0}
+                  onFocus={() => { cursorBinRef.current ??= 0; wakeLoopRef.current?.(true); }}
+                  onBlur={() => { cursorBinRef.current = null; wakeLoopRef.current?.(true); }}
+                  onKeyDown={(event) => {
+                    const step = event.shiftKey ? 10 : 1;
+                    const current = cursorBinRef.current ?? 0;
+                    const next = event.key === "Home" ? 0 : event.key === "End" ? ANALYSIS_BIN_COUNT - 1
+                      : event.key === "ArrowLeft" ? current - step : event.key === "ArrowRight" ? current + step : null;
+                    if (next === null) return;
+                    event.preventDefault();
+                    cursorBinRef.current = Math.max(0, Math.min(ANALYSIS_BIN_COUNT - 1, next));
+                    wakeLoopRef.current?.(true);
+                  }}
                   onMouseMove={(event) => {
                     const geometry = spectrumGeomRef.current;
                     if (!geometry) return;

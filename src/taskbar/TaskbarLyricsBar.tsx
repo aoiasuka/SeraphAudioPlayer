@@ -42,7 +42,7 @@ interface PlaybackSnapshot {
   darkTaskbar: boolean;
 }
 
-/** get_track_info 返回的字段子集(后端 ImportedTrack,camelCase)。 */
+/** 歌词条专用元数据，不包含任何本地路径。 */
 interface BarTrack {
   id: string;
   title: string;
@@ -247,7 +247,7 @@ export function TaskbarLyricsBar() {
       return;
     }
     let cancelled = false;
-    void invoke<BarTrack | null>("get_track_info", { trackId })
+    void invoke<BarTrack | null>("get_taskbar_track_info", { trackId })
       .then((info) => {
         if (!cancelled) setTrack(info ?? null);
       })

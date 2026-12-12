@@ -46,7 +46,6 @@ pub struct DspProcessor {
     crossfeed: Crossfeed,
     sample_rate: f32,
     channels: usize,
-    crossfeed_active: bool,
 }
 
 impl DspProcessor {
@@ -60,20 +59,25 @@ impl DspProcessor {
                 .configure(settings.preamp, &settings.bands, self.sample_rate, channels);
             self.crossfeed
                 .configure(&settings.crossfeed, self.sample_rate);
-            self.crossfeed_active = self.crossfeed.is_active();
         } else {
             // DSP-03：关总开关也走过渡——EQ 渐变回直通，过渡走完整条链才零成本旁路。
             // 还没出过声时（起播前）配置直接生效，等同于原先的立即旁路。
             self.equalizer
                 .configure(0.0, &[], self.sample_rate, channels);
-            self.crossfeed_active = false;
+            self.crossfeed.configure(
+                &CrossfeedSettings {
+                    enabled: false,
+                    ..settings.crossfeed
+                },
+                self.sample_rate,
+            );
         }
     }
 
     /// 整条链是否需要处理（否则上层可 zero-copy 跳过）。坑 5。
     /// EQ 一侧按实时状态判断：渐变回直通的过渡没走完之前仍算活跃。
     pub fn is_active(&self) -> bool {
-        !self.equalizer.is_identity() || self.crossfeed_active
+        !self.equalizer.is_identity() || (self.channels == 2 && self.crossfeed.is_active())
     }
 
     /// 就地处理一段交错样本。链不活跃时零成本返回。
@@ -84,7 +88,7 @@ impl DspProcessor {
         if !self.equalizer.is_identity() {
             self.equalizer.process_interleaved(samples, channels);
         }
-        if self.crossfeed_active {
+        if self.crossfeed.is_active() {
             self.crossfeed.process_interleaved(samples, channels);
         }
     }

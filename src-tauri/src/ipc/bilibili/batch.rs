@@ -132,6 +132,8 @@ mod tests {
 
     fn track(id: &str) -> ImportedTrack {
         ImportedTrack {
+            content_fingerprint: None,
+            audio_spec: None,
             id: format!("bilibili-{id}-1"),
             title: id.to_string(),
             artist: "up".into(),

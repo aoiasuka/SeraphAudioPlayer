@@ -1,5 +1,6 @@
 import { invoke } from "@/lib/tauri";
 import { createSerialPoller } from "@/lib/serialPoller";
+export const VISUALIZER_POLL_INTERVAL_MS = 16;
 import type { AnalysisFrame } from "./types";
 import { decodeAnalysisFrame, decodeSpectrumFrame, type SpectrumFrame } from "./wire";
 
@@ -69,7 +70,7 @@ export function pollVisualizer(
   let lastSequence = -1;
   let failureLogged = false;
   return visualizerPoller.start({
-    intervalMs: 16,
+    intervalMs: VISUALIZER_POLL_INTERVAL_MS,
     read: async (generation) => {
       const startedAt = performance.now();
       const demand = readDemand();

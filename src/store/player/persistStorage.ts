@@ -1,5 +1,6 @@
 import type { PersistStorage } from "zustand/middleware";
 import type { PersistedPlayerState } from "./types";
+import { withBackendPersonalData } from "./backendPersonalData";
 
 // 审2-R1：水合门闩。store 使用 skipHydration，rehydrate 被 runWhenIdle 最长推迟 1.8s；
 // 空窗期内 zustand persist 对任何 set 都会无条件 setItem，此时内存里还是默认状态，
@@ -109,7 +110,7 @@ export function createPlayerPersistStorage(): PersistStorage<PersistedPlayerStat
     window.addEventListener("pagehide", flushPendingWrite);
   }
 
-  return {
+  return withBackendPersonalData({
     getItem: (name) => {
       // 审2-R1：getItem 只在 rehydrate 时被调用，读到即代表水合开始，自动打开写门闩
       // （必须先于返回，version 迁移完成后的回写才能通过）。
@@ -180,6 +181,6 @@ export function createPlayerPersistStorage(): PersistStorage<PersistedPlayerStat
       storage()?.removeItem(name);
       memoryStorage.delete(name);
     },
-  };
+  }, () => reportProblem("write-failed"));
 }
 

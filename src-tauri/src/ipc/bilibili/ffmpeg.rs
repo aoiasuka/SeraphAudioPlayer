@@ -390,3 +390,18 @@ pub(crate) fn sweep_stale_ffmpeg_temps(dir: &Path) {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    #[test]
+    fn archive_hash_rejects_changed_bytes() {
+        let file = std::env::temp_dir().join(format!("seraph-hash-{}.zip", std::process::id()));
+        fs::write(&file, b"abc").unwrap();
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_file_sha256(&file, expected).is_ok());
+        fs::write(&file, b"tampered").unwrap();
+        assert!(verify_file_sha256(&file, expected).is_err());
+        fs::remove_file(file).unwrap();
+    }
+}

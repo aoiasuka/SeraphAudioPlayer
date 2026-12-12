@@ -10,6 +10,20 @@ use tracing::warn;
 
 pub const FRONTEND_EVENT: &str = "seraph://event";
 
+fn apply_phase_event(state: &mut PlayerState, event: &PlayerEvent) {
+    match event {
+        PlayerEvent::PlaybackStarted { .. } | PlayerEvent::PlaybackResumed => {
+            *state = PlayerState::Playing
+        }
+        PlayerEvent::PlaybackPaused => *state = PlayerState::Paused,
+        PlayerEvent::PlaybackStopped if *state != PlayerState::DeviceLost => {
+            *state = PlayerState::Stopped
+        }
+        PlayerEvent::DeviceLost { .. } => *state = PlayerState::DeviceLost,
+        _ => {}
+    }
+}
+
 pub fn wire_event_bus(app: AppHandle) {
     let state = app.state::<AppState>();
     let rx = state.event_bus.subscribe();
@@ -38,6 +52,7 @@ pub fn wire_event_bus(app: AppHandle) {
             let mut previous_diagnostics = Default::default();
             while let Ok(event) = rx.recv() {
                 let state = app.state::<AppState>();
+                apply_phase_event(&mut state.player_state.write(), &event);
                 if last_diagnostics.elapsed() >= std::time::Duration::from_secs(5) {
                     let diagnostics = state.audio.spectrum_tap().diagnostics();
                     if diagnostics != previous_diagnostics {
@@ -49,28 +64,16 @@ pub fn wire_event_bus(app: AppHandle) {
                 let should_emit = match &event {
                     PlayerEvent::PlaybackStarted { track_id } => {
                         state.set_current_track(track_id);
-                        *state.player_state.write() = PlayerState::Playing;
                         true
                     }
-                    PlayerEvent::PlaybackResumed => {
-                        *state.player_state.write() = PlayerState::Playing;
-                        true
-                    }
-                    PlayerEvent::PlaybackPaused => {
-                        *state.player_state.write() = PlayerState::Paused;
-                        true
-                    }
+                    PlayerEvent::PlaybackResumed => true,
+                    PlayerEvent::PlaybackPaused => true,
                     PlayerEvent::PlaybackStopped => {
                         // 设备丢失后紧跟一条 Stopped；保留 DeviceLost 让快照能区分「停了」与「设备没了」
-                        let mut player_state = state.player_state.write();
-                        if *player_state != PlayerState::DeviceLost {
-                            *player_state = PlayerState::Stopped;
-                        }
                         true
                     }
                     PlayerEvent::DeviceLost { reason } => {
                         tracing::warn!(reason, "输出设备丢失");
-                        *state.player_state.write() = PlayerState::DeviceLost;
                         true
                     }
                     PlayerEvent::PlaybackEnded { track_id } => {
@@ -102,5 +105,33 @@ pub fn wire_event_bus(app: AppHandle) {
         });
     if let Err(err) = dispatcher {
         warn!("failed to spawn player event bridge: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn device_loss_survives_follow_up_stop_until_playback_restarts() {
+        let mut state = PlayerState::Playing;
+        apply_phase_event(
+            &mut state,
+            &PlayerEvent::DeviceLost {
+                reason: "USB unplugged".into(),
+            },
+        );
+        apply_phase_event(&mut state, &PlayerEvent::PlaybackStopped);
+        assert_eq!(state, PlayerState::DeviceLost);
+        apply_phase_event(&mut state, &PlayerEvent::BufferingEnd);
+        assert_eq!(state, PlayerState::DeviceLost);
+        apply_phase_event(
+            &mut state,
+            &PlayerEvent::PlaybackStarted {
+                track_id: "a".into(),
+            },
+        );
+        assert_eq!(state, PlayerState::Playing);
+        apply_phase_event(&mut state, &PlayerEvent::PlaybackPaused);
+        assert_eq!(state, PlayerState::Paused);
     }
 }

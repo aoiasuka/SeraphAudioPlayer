@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { usePlayerStore } from "@/store/player";
 import type { LibraryView } from "@/types/track";
 import { AlbumsPage } from "./main-pages/AlbumsPage";
@@ -20,7 +21,7 @@ const copy: Record<LibraryView, PageCopy> = {
   local: {
     title: "本地音乐",
     kicker: "Local Library",
-    description: "管理本机已索引的无损曲目，点击任意曲目即可载入播放。",
+    description: "管理本机已索引的音乐，点击任意曲目即可载入播放。",
   },
   streaming: {
     title: "流媒体",
@@ -117,24 +118,6 @@ function NowPlayingBadge() {
   );
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 function PageBody({ view }: { view: LibraryView }) {
   if (view === "streaming") return <StreamingPage />;
   if (view === "recent") return <RecentPage />;
@@ -164,4 +147,3 @@ export function MainPages() {
     </main>
   );
 }
-import { lazy, Suspense } from "react";

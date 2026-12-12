@@ -143,7 +143,7 @@ describe("TrackRows", () => {
     await user.click(screen.getByLabelText("把 夜曲 加入歌单"));
     await user.click(screen.getByRole("button", { name: /驾车歌单/ }));
 
-    expect(usePlayerStore.getState().userPlaylists[0].trackIds).toEqual(["t1"]);
+    expect(usePlayerStore.getState().userPlaylists[0]!.trackIds).toEqual(["t1"]);
   });
 
   it("右键曲目行打开全局右键菜单（v0.4.3）", () => {

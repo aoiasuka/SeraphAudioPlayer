@@ -235,10 +235,10 @@ describe("设置页（issues-2）", () => {
     const list = screen.getByRole("list", { name: "旧缓存目录" });
     const items = within(list).getAllByRole("listitem");
     expect(items).toHaveLength(2);
-    expect(items[0]).toHaveTextContent("E:\\old-cache");
-    expect(items[0]).toHaveTextContent("30 个文件 · 1.50 GB");
-    expect(items[1]).toHaveTextContent("F:\\usb-cache");
-    expect(items[1]).toHaveTextContent("所在磁盘当前不可用");
+    expect(items[0]!).toHaveTextContent("E:\\old-cache");
+    expect(items[0]!).toHaveTextContent("30 个文件 · 1.50 GB");
+    expect(items[1]!).toHaveTextContent("F:\\usb-cache");
+    expect(items[1]!).toHaveTextContent("所在磁盘当前不可用");
     // 清理确认框里的数字是含旧目录的合计
     fireEvent.click(screen.getByRole("button", { name: "清理缓存" }));
     expect(screen.getByRole("dialog", { name: "清理全部缓存" })).toHaveTextContent(

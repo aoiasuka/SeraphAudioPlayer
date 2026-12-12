@@ -35,7 +35,7 @@ describe("filterAndSortTracks", () => {
     expect(sorted.map((track) => track.id)).toEqual(["b", "a"]);
     expect(filterAndSortTracks(tracks, "song", "title")).toEqual(sorted);
     expect(filterAndSortTracks(tracks, "", "title")).toBe(sorted);
-    const updated = [{ ...tracks[0], title: "Song 1" }, tracks[1]];
+    const updated = [{ ...tracks[0]!, title: "Song 1" }, tracks[1]!];
     expect(filterAndSortTracks(updated, "song", "title").map((track) => track.id)).toEqual(["a", "b"]);
     expect(filterAndSortTracks(updated, "10", "title")).toEqual([]);
   });
@@ -50,7 +50,7 @@ describe("filterAndSortTracks", () => {
 
   it("按标题过滤，大小写与首尾空格不敏感", () => {
     expect(filterAndSortTracks(TRACKS, "  first LOVE ", "default")).toEqual([
-      TRACKS[1],
+      TRACKS[1]!,
     ]);
   });
 

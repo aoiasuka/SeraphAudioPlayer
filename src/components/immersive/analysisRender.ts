@@ -110,8 +110,8 @@ function drawScatterPoints(
     const index = pairIndex * 2;
     if (index + 1 >= points.length) break;
     // 与分析页保持相同的 L/R 幅度映射，不对安静片段自动放大增益。
-    const gx = (points[index + 1] - points[index]) / Math.SQRT2 / 1.35 * size;
-    const gy = (points[index] + points[index + 1]) / Math.SQRT2 / 1.35 * size;
+    const gx = (points[index + 1]! - points[index]!) / Math.SQRT2 / 1.35 * size;
+    const gy = (points[index]! + points[index + 1]!) / Math.SQRT2 / 1.35 * size;
     if (Math.abs(gx) + Math.abs(gy) > maxDiamondOffset) continue;
     const px = Math.round((cx + gx - pointW / 2) * scaleX);
     const py = Math.round((cy - gy - pointH / 2) * scaleY);
@@ -165,7 +165,7 @@ export function drawImmersiveField(
   let start = Math.max(0, trail.length - maxTrailFrames);
   if (nowMs !== undefined && options.trailMs !== undefined) {
     while (start < trail.length) {
-      const entry = trail[start];
+      const entry = trail[start]!;
       if (entry instanceof Float32Array || nowMs - entry.capturedAtMs <= options.trailMs) break;
       start++;
     }
@@ -177,7 +177,7 @@ export function drawImmersiveField(
   const lastEntry = trail[sliceEnd - 1];
   if (cache && nowMs !== undefined && !(lastEntry instanceof Float32Array)) {
     const timedSlice = trail.slice(start, sliceEnd) as ScatterTrailSample[];
-    const latest = timedSlice[timedSlice.length - 1];
+    const latest = timedSlice[timedSlice.length - 1]!;
     const history = timedSlice.slice(0, -1);
     const getSlot = (sample: ScatterTrailSample) =>
       getOrRenderScatterSlot(
@@ -209,7 +209,7 @@ export function drawImmersiveField(
           dynScaleY,
           maxPoints,
           colors.ink,
-          FIELD_TRAIL_ALPHA[0],
+          FIELD_TRAIL_ALPHA[0]!,
           TRAIL_DECAY_BASE,
           TRAIL_FRAME_INTERVAL_MS,
           TRAIL_MIN_ALPHA,
@@ -221,7 +221,7 @@ export function drawImmersiveField(
         }
       }
       if (latest.points.length) {
-        const latestAlpha = FIELD_TRAIL_ALPHA[0] * decayFactor;
+        const latestAlpha = FIELD_TRAIL_ALPHA[0]! * decayFactor;
         if (latestAlpha >= TRAIL_MIN_ALPHA) {
           const latestCanvas = getSlot(latest);
           if (latestCanvas) {
@@ -237,7 +237,7 @@ export function drawImmersiveField(
 
   ctx.save();
   for (let frame = start; frame < trail.length; frame += 1) {
-    const entry = trail[frame];
+    const entry = trail[frame]!;
     const isSample = !(entry instanceof Float32Array);
     const points = isSample ? entry.points : entry;
     if (!points.length) continue;
@@ -245,7 +245,7 @@ export function drawImmersiveField(
     let alpha: number;
     if (isSample && nowMs !== undefined) {
       const ageFrames = Math.max(0, (nowMs - entry.capturedAtMs) / TRAIL_FRAME_INTERVAL_MS);
-      alpha = FIELD_TRAIL_ALPHA[0] * Math.pow(TRAIL_DECAY_BASE, ageFrames);
+      alpha = FIELD_TRAIL_ALPHA[0]! * Math.pow(TRAIL_DECAY_BASE, ageFrames);
     } else {
       alpha = FIELD_TRAIL_ALPHA[trail.length - 1 - frame] ?? 0;
     }
@@ -356,7 +356,7 @@ export function drawImmersiveSpectrum(
     ctx.globalAlpha = 0.58;
     const barW = Math.max(1, step * 0.66);
     for (let index = 0; index < count; index += 1) {
-      const y = yForDb(view.spectrumDb[index]);
+      const y = yForDb(view.spectrumDb[index]!);
       const rawX = xForBin(index) - step * 0.33;
       const bx = Math.max(x0, rawX);
       const bw = Math.min(x1, rawX + barW) - bx;
@@ -367,7 +367,7 @@ export function drawImmersiveSpectrum(
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     for (let index = 0; index < count; index += 1) {
-      const x = xForBin(index), y = yForDb(view.peakHoldDb[index]);
+      const x = xForBin(index), y = yForDb(view.peakHoldDb[index]!);
       if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -387,7 +387,7 @@ export function drawImmersiveSpectrum(
     ctx.setLineDash([]);
     if (view.hasData) {
       ctx.fillStyle = colors.stamp;
-      ctx.beginPath(); ctx.arc(x, yForDb(view.spectrumDb[cursorBin]), 2.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x, yForDb(view.spectrumDb[cursorBin]!), 2.5, 0, Math.PI * 2); ctx.fill();
     }
   }
   return { x0, x1 };

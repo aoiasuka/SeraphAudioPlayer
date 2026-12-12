@@ -44,14 +44,14 @@ describe("groupTracksByArtist", () => {
       track("4", "  ALPHA  feat. Beta"),
     ]);
     expect(groups.map((group) => group.name)).toEqual(["alpha", "Beta", "Zed"]);
-    expect(groups[0].tracks.map((item) => item.id)).toEqual(["2", "3", "4"]);
-    expect(groups[2].tracks.map((item) => item.id)).toEqual(["1", "2"]);
+    expect(groups[0]!.tracks.map((item) => item.id)).toEqual(["2", "3", "4"]);
+    expect(groups[2]!.tracks.map((item) => item.id)).toEqual(["1", "2"]);
   });
 
   it("同一首歌在同一位艺术家名下只出现一次", () => {
     const groups = groupTracksByArtist([track("1", "A / a")]);
     expect(groups).toHaveLength(1);
-    expect(groups[0].tracks).toHaveLength(1);
+    expect(groups[0]!.tracks).toHaveLength(1);
   });
 });
 

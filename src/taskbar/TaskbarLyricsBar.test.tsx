@@ -49,7 +49,7 @@ describe("任务栏歌词切歌", () => {
     const nextInfo = deferred<typeof trackB>();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "get_playback_snapshot") return snapshotA;
-      if (command === "get_track_info") return args.trackId === "a" ? trackA : nextInfo.promise;
+      if (command === "get_taskbar_track_info") return args.trackId === "a" ? trackA : nextInfo.promise;
     });
     render(<TaskbarLyricsBar />);
     await screen.findByText("旧歌歌词");
@@ -65,10 +65,10 @@ describe("任务栏歌词切歌", () => {
     const oldInfo = deferred<typeof trackA>();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "get_playback_snapshot") return snapshotA;
-      if (command === "get_track_info") return args.trackId === "a" ? oldInfo.promise : trackB;
+      if (command === "get_taskbar_track_info") return args.trackId === "a" ? oldInfo.promise : trackB;
     });
     render(<TaskbarLyricsBar />);
-    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_track_info", { trackId: "a" }));
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_taskbar_track_info", { trackId: "a" }));
     emit({ type: "track_changed", track_id: "b" });
     await screen.findByText("新歌歌词");
     await act(async () => { oldInfo.resolve(trackA); });
@@ -80,21 +80,21 @@ describe("任务栏歌词切歌", () => {
     const oldSnapshot = deferred<typeof snapshotA>();
     invokeMock.mockImplementation(async (command) => {
       if (command === "get_playback_snapshot") return oldSnapshot.promise;
-      if (command === "get_track_info") return trackB;
+      if (command === "get_taskbar_track_info") return trackB;
     });
     render(<TaskbarLyricsBar />);
     emit({ type: "playback_started", track_id: "b" });
     await screen.findByText("新歌歌词");
     await act(async () => { oldSnapshot.resolve(snapshotA); });
     expect(screen.getByText("新歌歌词")).toBeTruthy();
-    expect(invokeMock).not.toHaveBeenCalledWith("get_track_info", { trackId: "a" });
+    expect(invokeMock).not.toHaveBeenCalledWith("get_taskbar_track_info", { trackId: "a" });
   });
 
   it("进度先于启动快照到达时，仍从同曲目快照补齐播放状态", async () => {
     const snapshot = deferred<typeof snapshotA>();
     invokeMock.mockImplementation(async (command) => {
       if (command === "get_playback_snapshot") return snapshot.promise;
-      if (command === "get_track_info") return trackA;
+      if (command === "get_taskbar_track_info") return trackA;
     });
     const { container } = render(<TaskbarLyricsBar />);
     emit({ type: "progress", track_id: "a", seconds: 42, total: 180 });
@@ -108,7 +108,7 @@ describe("任务栏歌词切歌", () => {
     const snapshot = deferred<typeof snapshotA>();
     invokeMock.mockImplementation(async (command) => {
       if (command === "get_playback_snapshot") return snapshot.promise;
-      if (command === "get_track_info") return trackA;
+      if (command === "get_taskbar_track_info") return trackA;
     });
     const { container } = render(<TaskbarLyricsBar />);
     emit({ type: "playback_paused" });
@@ -140,7 +140,7 @@ describe("任务栏歌词排除规则", () => {
     const allHidden = { ...trackB, lyrics: lyricDocument([{ startMs: 0, text: "作曲：某人", hidden: true }]) };
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "get_playback_snapshot") return { ...snapshotA, seconds: 5 };
-      if (command === "get_track_info") return args.trackId === "a" ? withHidden : allHidden;
+      if (command === "get_taskbar_track_info") return args.trackId === "a" ? withHidden : allHidden;
     });
     render(<TaskbarLyricsBar />);
     await screen.findByText("第一句");
@@ -171,7 +171,7 @@ describe("任务栏歌词排除规则", () => {
     };
     invokeMock.mockImplementation(async (command) => {
       if (command === "get_playback_snapshot") return { ...snapshotA, seconds: 5 };
-      if (command === "get_track_info") return plain;
+      if (command === "get_taskbar_track_info") return plain;
     });
     render(<TaskbarLyricsBar />);
     expect(await screen.findByText("— 未同步歌词 —")).toBeTruthy();
@@ -188,7 +188,7 @@ describe("任务栏歌词排除规则", () => {
     };
     invokeMock.mockImplementation(async (command) => {
       if (command === "get_playback_snapshot") return { ...snapshotA, seconds: 11 };
-      if (command === "get_track_info") return duet;
+      if (command === "get_taskbar_track_info") return duet;
     });
     render(<TaskbarLyricsBar />);
     await screen.findByText("You sing first");

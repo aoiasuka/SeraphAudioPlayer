@@ -13,7 +13,7 @@ import {
 
 const PERSIST_PROBLEM_TEXT: Record<PersistProblem, string> = {
   "write-failed":
-    "播放器状态写入本地存储失败：本次的收藏、歌单与设置改动在关闭后会丢失。请到「设置 → 系统集成」导出个人数据",
+    "播放器数据保存失败：请到「设置 → 系统集成」导出收藏与歌单备份，并检查应用数据目录和本地存储",
   "corrupt-backed-up":
     "播放器状态存档已损坏并被重置（收藏、歌单、设置回到初始值）；损坏的原文已另存到本地存储的 seraph-player-state.corrupt",
   "corrupt-lost":
@@ -119,8 +119,8 @@ export function useHydratePlayerStore() {
       if (cancelled) return;
       const failed = failedSteps.concat(results.flatMap((result, index) => {
         if (result.status === "fulfilled") return [];
-        console.warn(`启动同步失败：${syncs[index][0]}`, result.reason);
-        return [syncs[index][0]];
+        console.warn(`启动同步失败：${syncs[index]![0]}`, result.reason);
+        return [syncs[index]![0]];
       }));
       if (failed.length > 0) {
         usePlayerStore.getState().showNotification(

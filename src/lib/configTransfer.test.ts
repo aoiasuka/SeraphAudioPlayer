@@ -56,7 +56,7 @@ describe("config export / import (v0.4.8)", () => {
       stores: Record<string, { state: Record<string, unknown> }>;
     };
     expect(parsed.kind).toBe("seraph-config");
-    const playerState = parsed.stores["seraph-player-state"].state;
+    const playerState = parsed.stores["seraph-player-state"]!.state;
     expect(playerState.volume).toBe(0.55);
     expect(playerState.shuffleMode).toBe(true);
     // B2 显示选项随设置导出
@@ -65,7 +65,7 @@ describe("config export / import (v0.4.8)", () => {
     expect(playerState).not.toHaveProperty("liked");
     expect(playerState).not.toHaveProperty("userPlaylists");
     expect(playerState).not.toHaveProperty("recentTrackIds");
-    expect(parsed.stores["seraph-eq-state"].state.enabled).toBe(true);
+    expect(parsed.stores["seraph-eq-state"]!.state.enabled).toBe(true);
   });
 
   it("returns null when nothing is persisted", () => {

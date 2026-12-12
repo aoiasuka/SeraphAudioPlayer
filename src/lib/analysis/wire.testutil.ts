@@ -24,7 +24,7 @@ export function encodeSpectrumFrame(
   view.setFloat32(20, frame.peakRight, true);
   let offset = 24;
   for (let i = 0; i < frame.bins.length; i += 1, offset += 4) {
-    view.setFloat32(offset, frame.bins[i], true);
+    view.setFloat32(offset, frame.bins[i]!, true);
   }
   new Uint8Array(buffer).set(id, offset);
   return buffer;
@@ -62,11 +62,11 @@ export function encodeAnalysisFrame(frame: AnalysisFrame & FrameIdentity): Array
   }
   for (const values of [frame.spectrum, frame.scatter]) {
     for (let i = 0; i < values.length; i += 1, offset += 4) {
-      view.setFloat32(offset, values[i], true);
+      view.setFloat32(offset, values[i]!, true);
     }
   }
   for (let i = 0; i < frame.waveform.length; i += 1, offset += 2) {
-    view.setInt16(offset, frame.waveform[i], true);
+    view.setInt16(offset, frame.waveform[i]!, true);
   }
   new Uint8Array(buffer).set(id, offset);
   return buffer;

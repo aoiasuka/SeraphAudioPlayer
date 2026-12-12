@@ -8,6 +8,35 @@ use super::error::{IpcError, IpcResult};
 use super::path_guard::{path_location, PathLocation};
 use tauri::Manager;
 
+const HELP_URLS: &[&str] = &[
+    "https://github.com/amll-dev/amll-ttml-db",
+    "https://github.com/amll-dev/amll-ttml-api",
+    "https://amll.dev/reference/http-api/overview",
+    "https://amlldb.bikonoo.com/",
+    "https://tool.amll.dev/",
+];
+
+/// 仅允许设置页实际展示的五个帮助地址，交给系统默认浏览器。
+#[tauri::command]
+pub async fn open_help_url(url: String) -> IpcResult<()> {
+    if !HELP_URLS.contains(&url.as_str()) {
+        return Err(IpcError::invalid_input("不允许的帮助地址"));
+    }
+    #[cfg(windows)]
+    {
+        let explorer = super::path_guard::explorer_exe().map_err(IpcError::from)?;
+        std::process::Command::new(explorer)
+            .arg(url)
+            .spawn()
+            .map_err(|err| IpcError::from(err.to_string()))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(IpcError::invalid_input("当前平台不支持"))
+    }
+}
+
 /// 唤起并聚焦主窗口（任务栏歌词条的 ⌂ 按钮）。
 /// async：窗口操作不占用主线程同步等待（同 set_taskbar_lyrics_enabled）。
 #[tauri::command]

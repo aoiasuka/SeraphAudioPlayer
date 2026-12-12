@@ -50,7 +50,7 @@ describe("歌词设置标签页", () => {
 
   it("AMLL 地址弹窗：预设模式固定 bikonoo 地址，自定义模式接受公网模板并拒绝内网", () => {
     render(<LyricsSettingsTab />);
-    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[0]!);
     const dialog = screen.getByRole("dialog");
     // 预设模式没有输入框，只展示固定地址
     expect(within(dialog).queryByLabelText("AMLL TTML DB 地址")).toBeNull();
@@ -76,7 +76,7 @@ describe("歌词设置标签页", () => {
   it("AMLL 地址弹窗：从自定义切回预设并保存即恢复固定地址", () => {
     usePlayerStore.setState({ amllTtmlDbUrl: "https://example.org/%s", amllTtmlDbCustom: true });
     render(<LyricsSettingsTab />);
-    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[0]!);
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("radio", { name: "预设" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
@@ -86,7 +86,7 @@ describe("歌词设置标签页", () => {
 
   it("排除规则弹窗：添加关键词与正则、拒绝坏正则、删除规则", () => {
     render(<LyricsSettingsTab />);
-    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[1]);
+    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[1]!);
     const dialog = screen.getByRole("dialog");
     const input = within(dialog).getByLabelText("规则内容");
 
@@ -118,7 +118,7 @@ describe("歌词设置标签页", () => {
       currentTrackIndex: 0,
     });
     render(<LyricsSettingsTab />);
-    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[1]);
+    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[1]!);
     const dialog = screen.getByRole("dialog");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "制作信息预设" }));
@@ -140,13 +140,13 @@ describe("歌词设置标签页", () => {
   it("排除规则弹窗：无当前曲目 / 曲目无命中时的预览文案", () => {
     usePlayerStore.setState({ playlist: [], currentTrackIndex: 0 });
     const first = render(<LyricsSettingsTab />);
-    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[1]);
+    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[1]!);
     expect(within(screen.getByRole("dialog")).getByText("当前没有播放曲目")).toBeInTheDocument();
     first.unmount();
 
     usePlayerStore.setState({ playlist: [{ id: "t", duration: 180, lyrics: lyricDocument([{ startMs: 0, text: "正文" }]) }] as Track[] });
     render(<LyricsSettingsTab />);
-    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[1]);
+    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[1]!);
     expect(within(screen.getByRole("dialog")).getByText("当前曲目没有被隐藏的行")).toBeInTheDocument();
   });
 
@@ -214,7 +214,7 @@ describe("歌词设置标签页", () => {
 
   it("AMLL 地址弹窗：非 Tauri 环境「测试连接」禁用", () => {
     render(<LyricsSettingsTab />);
-    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[0]!);
     expect(within(screen.getByRole("dialog")).getByRole("button", { name: "测试连接" })).toBeDisabled();
   });
 
@@ -228,7 +228,7 @@ describe("歌词设置标签页", () => {
       return undefined;
     });
     render(<LyricsSettingsTab />);
-    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "配置" })[0]!);
     const dialog = screen.getByRole("dialog");
     const test = within(dialog).getByRole("button", { name: "测试连接" });
     expect(test).toBeEnabled();

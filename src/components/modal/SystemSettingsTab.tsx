@@ -1,4 +1,6 @@
 import { MonitorSpeaker } from "lucide-react";
+import { useState } from "react";
+import { Dialog } from "@/components/ui/dialog";
 import {
   buildConfigExport,
   parseConfigImport,
@@ -18,6 +20,12 @@ import { SettingRow, ToggleButton } from "./settingsControls";
  * 应用配置与个人数据的导出 / 导入。
  */
 export function SystemSettingsTab() {
+  const [pendingConfig, setPendingConfig] = useState<ReturnType<typeof parseConfigImport> | null>(null);
+  const applyConfig = (stores: ReturnType<typeof parseConfigImport>) => {
+    stashPendingImport(stores);
+    usePlayerStore.getState().showNotification("配置已导入，界面即将重载…");
+    window.setTimeout(() => window.location.reload(), 600);
+  };
   const smtcEnabled = usePlayerStore((s) => s.smtcEnabled);
   const setSmtcEnabled = usePlayerStore((s) => s.setSmtcEnabled);
   const taskbarButtonsEnabled = usePlayerStore((s) => s.taskbarButtonsEnabled);
@@ -61,9 +69,11 @@ export function SystemSettingsTab() {
       if (typeof selected !== "string" || !selected.trim()) return;
       const text = await invoke<string>("import_app_config", { path: selected });
       const stores = parseConfigImport(text);
-      stashPendingImport(stores);
-      showNotification("配置已导入，界面即将重载…");
-      window.setTimeout(() => window.location.reload(), 600);
+      if (stores["seraph-player-state"]?.state.amllTtmlDbCustom === true) {
+        setPendingConfig(stores);
+        return;
+      }
+      applyConfig(stores);
     } catch (err) {
       // UI-02：import_app_config 的错误是 { code, message } 普通对象，
       // String(err) 会显示成 [object Object]。
@@ -125,6 +135,15 @@ export function SystemSettingsTab() {
 
   return (
     <div className="space-y-4">
+      <Dialog open={pendingConfig !== null} onClose={() => setPendingConfig(null)} className="max-w-sm space-y-4">
+        <h3 className="font-serif text-base font-semibold text-ink">确认自定义歌词服务</h3>
+        <p className="font-tw text-xs text-ink2">导入配置包含自定义 AMLL 地址。歌词搜索会向该服务发送曲名与艺术家信息：</p>
+        <p className="break-all font-tw text-xs text-ink">{String(pendingConfig?.["seraph-player-state"]?.state.amllTtmlDbUrl ?? "")}</p>
+        <div className="flex justify-end gap-3">
+          <button type="button" onClick={() => setPendingConfig(null)}>取消导入</button>
+          <button type="button" onClick={() => { if (pendingConfig) applyConfig(pendingConfig); setPendingConfig(null); }}>信任此地址并导入</button>
+        </div>
+      </Dialog>
       <div className="space-y-2">
         <h3 className="font-serif text-base font-bold text-ink flex items-center gap-2">
           <MonitorSpeaker className="w-4 h-4 text-brown" />

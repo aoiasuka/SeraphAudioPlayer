@@ -57,7 +57,7 @@ describe("后端下一首预览", () => {
     await syncPlaybackQueue(get, set);
     const loadTrack = vi.fn();
     set({ loadTrack });
-    get()[action]();
+    get()[action]!();
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("next_track", undefined));
     expect(get().nextTrackPreview()?.id).toBe("c");
     expect(loadTrack).not.toHaveBeenCalled();
@@ -111,15 +111,15 @@ describe("后端下一首预览", () => {
 
   it("切歌只同步选择，曲库内容变化才发送 tracks", async () => {
     await syncPlaybackQueue(get, set);
-    const initial = invokeMock.mock.calls[0][1]!;
+    const initial = invokeMock.mock.calls[0]![1]!;
     expect(initial.tracks).toHaveLength(3);
     set({ currentTrackIndex: 1, recentTrackIds: ["b", "a"] });
     await syncPlaybackQueue(get, set);
-    expect(invokeMock.mock.calls[1][1]).not.toHaveProperty("tracks");
-    expect(invokeMock.mock.calls[1][1]).toMatchObject({ currentTrackIndex: 1 });
+    expect(invokeMock.mock.calls[1]![1]!).not.toHaveProperty("tracks");
+    expect(invokeMock.mock.calls[1]![1]!).toMatchObject({ currentTrackIndex: 1 });
     set({ playlist: tracks.slice(1) });
     await syncPlaybackQueue(get, set);
-    expect(invokeMock.mock.calls[2][1]?.tracks).toHaveLength(2);
+    expect(invokeMock.mock.calls[2]![1]!?.tracks).toHaveLength(2);
   });
 
   it("后端版本失配时恢复完整快照，其他错误不盲目重试", async () => {
@@ -127,8 +127,8 @@ describe("后端下一首预览", () => {
     set({ loopMode: true });
     invokeMock.mockRejectedValueOnce({ code: "queue_revision_mismatch", message: "queue_revision_mismatch" });
     await syncPlaybackQueue(get, set);
-    expect(invokeMock.mock.calls[1][1]).not.toHaveProperty("tracks");
-    expect(invokeMock.mock.calls[2][1]?.tracks).toHaveLength(3);
+    expect(invokeMock.mock.calls[1]![1]!).not.toHaveProperty("tracks");
+    expect(invokeMock.mock.calls[2]![1]!?.tracks).toHaveLength(3);
     set({ loopMode: false });
     invokeMock.mockRejectedValueOnce("unavailable");
     await expect(syncPlaybackQueue(get, set)).rejects.toBe("unavailable");
@@ -137,15 +137,15 @@ describe("后端下一首预览", () => {
 
   it("按需补入歌词不会触发整库重新同步，元数据修改仍会发送完整内容", async () => {
     await syncPlaybackQueue(get, set);
-    const initial = invokeMock.mock.calls[0][1]!;
+    const initial = invokeMock.mock.calls[0]![1]!;
     set({ playlist: tracks.map((track, index) => index === 0
       ? { ...track, lyrics: lyricDocument([{ startMs: 1000, text: "已加载歌词" }]), lyricsLoaded: true } : track) });
     await syncPlaybackQueue(get, set);
-    expect(invokeMock.mock.calls[1][1]).not.toHaveProperty("tracks");
-    expect(invokeMock.mock.calls[1][1]?.sync).toMatchObject({ revision: (initial.sync as { revision: string }).revision });
+    expect(invokeMock.mock.calls[1]![1]!).not.toHaveProperty("tracks");
+    expect(invokeMock.mock.calls[1]![1]!?.sync).toMatchObject({ revision: (initial.sync as { revision: string }).revision });
     set({ playlist: get().playlist.map((track, index) => index === 0 ? { ...track, title: "新标题" } : track) });
     await syncPlaybackQueue(get, set);
-    expect(invokeMock.mock.calls[2][1]?.tracks).toHaveLength(3);
+    expect(invokeMock.mock.calls[2]![1]!?.tracks).toHaveLength(3);
   });
 
   it("A→B→A 的新请求不能复用已经过期的 A 请求", async () => {
@@ -177,7 +177,7 @@ describe("播放范围（PLAY6-01）", () => {
   it("从列表点歌后，只把该列表按其顺序同步给后端，下标是队列内下标", async () => {
     get().loadTrack(2, { scope });
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalled());
-    const args = invokeMock.mock.calls[0][1]!;
+    const args = invokeMock.mock.calls[0]![1]!;
     expect((args.tracks as { id: string }[]).map((track) => track.id)).toEqual(["c", "a"]);
     expect(args.currentTrackIndex).toBe(0);
     expect(get().currentTrackIndex).toBe(2);
@@ -202,12 +202,12 @@ describe("播放范围（PLAY6-01）", () => {
 
   it("正在播放的歌单调整顺序后，队列跟随新顺序重新同步", async () => {
     set({ userPlaylists: [{ id: "p1", name: "歌单一", trackIds: ["c", "a"], createdAt: 1 }] });
-    get().loadTrack(2, { scope: { ...scope, trackIds: get().userPlaylists[0].trackIds } });
+    get().loadTrack(2, { scope: { ...scope, trackIds: get().userPlaylists[0]!.trackIds } });
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledTimes(1));
     get().moveTrackInUserPlaylist("p1", "c", "down");
     expect(get().playScope?.trackIds).toEqual(["a", "c"]);
     await syncPlaybackQueue(get, set);
-    const args = invokeMock.mock.calls[1][1]!;
+    const args = invokeMock.mock.calls[1]![1]!;
     expect((args.tracks as { id: string }[]).map((track) => track.id)).toEqual(["a", "c"]);
     expect(args.currentTrackIndex).toBe(1);
   });

@@ -21,17 +21,18 @@ function normalizeText(value: string | undefined | null) {
 
 function bvidFromTrack(track: Track) {
   const sourceId = track.sourceId?.trim();
-  if (sourceId?.toLowerCase().startsWith("bv")) return sourceId.toLowerCase();
+  if (sourceId?.toLowerCase().startsWith("bv")) return sourceId;
 
   const sourceUrl = track.sourceUrl ?? "";
-  const sourceMatch = sourceUrl.match(/BV[a-zA-Z0-9]+/);
-  if (sourceMatch) return sourceMatch[0].toLowerCase();
+  const sourceMatch = sourceUrl.match(/BV[a-zA-Z0-9]+/i);
+  if (sourceMatch) return sourceMatch[0];
+
+  // 旧 ID 曾转成小写；缓存文件名通常保留 BV 原始大小写，优先恢复它。
+  const pathMatch = track.path.match(/(BV[a-zA-Z0-9]+)-\d+/i);
+  if (pathMatch) return pathMatch[1];
 
   const idMatch = track.id.match(/bilibili-(bv[a-zA-Z0-9]+)/i);
-  if (idMatch) return idMatch[1].toLowerCase();
-
-  const pathMatch = track.path.match(/(BV[a-zA-Z0-9]+)-\d+/i);
-  if (pathMatch) return pathMatch[1].toLowerCase();
+  if (idMatch) return `BV${idMatch[1]!.slice(2)}`;
 
   return "";
 }
@@ -43,7 +44,7 @@ function isBilibiliTrack(track: Track) {
 
 export function trackMergeKey(track: Track) {
   const bvid = bvidFromTrack(track);
-  if (bvid) return `bvid:${bvid}`;
+  if (bvid) return `bvid:${bvid.toLowerCase()}`;
   const sourceId = track.sourceId?.trim().toLowerCase();
   if (sourceId) return `source-id:${sourceId}`;
   const sourceUrl = track.sourceUrl?.trim().toLowerCase();

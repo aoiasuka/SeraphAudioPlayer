@@ -26,8 +26,8 @@ function assertNoOverlap(
   for (let i = 0; i < ids.length; i += 1) {
     for (let j = i + 1; j < ids.length; j += 1) {
       expect(
-        collides(rects[ids[i]]!, rects[ids[j]]!),
-        `${ids[i]} overlaps ${ids[j]}`
+        collides(rects[ids[i]!]!, rects[ids[j]!]!),
+        `${ids[i]!} overlaps ${ids[j]!}`
       ).toBe(false);
     }
   }
@@ -52,9 +52,9 @@ describe("gridLayout engine (v0.4.9)", () => {
     assertNoOverlap(DEFAULT_GRID_LAYOUT, ALL);
     assertInBounds(DEFAULT_GRID_LAYOUT, ALL);
     for (const id of ALL) {
-      const rect = DEFAULT_GRID_LAYOUT[id];
-      expect(rect.w).toBeGreaterThanOrEqual(PANEL_MIN_SIZE[id].w);
-      expect(rect.h).toBeGreaterThanOrEqual(PANEL_MIN_SIZE[id].h);
+      const rect = DEFAULT_GRID_LAYOUT[id]!;
+      expect(rect.w).toBeGreaterThanOrEqual(PANEL_MIN_SIZE[id]!.w);
+      expect(rect.h).toBeGreaterThanOrEqual(PANEL_MIN_SIZE[id]!.h);
     }
   });
 

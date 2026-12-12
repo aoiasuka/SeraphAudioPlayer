@@ -29,7 +29,7 @@ export function DeviceMenu() {
     const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
     if (!items || items.length === 0) return;
     const current = Array.from(items).find((item) => item.getAttribute("aria-checked") === "true");
-    (current ?? items[0]).focus();
+    (current ?? items[0])?.focus();
   }, [deviceMenuOpen]);
 
   const closeAndRestoreFocus = () => {
@@ -57,8 +57,8 @@ export function DeviceMenu() {
         ? 0
         : event.key === "End"
           ? items.length - 1
-          : (index + offsets[event.key] + items.length) % items.length;
-    items[next].focus();
+          : (index + (offsets[event.key] ?? 0) + items.length) % items.length;
+    items[next]?.focus();
   };
 
   return (

@@ -82,11 +82,15 @@ pub fn run() {
             ipc::playlist_io::export_playlist_m3u8,
             ipc::system::reveal_in_explorer,
             ipc::system::focus_main_window,
+            ipc::system::open_help_url,
             ipc::dsp::set_dsp_settings,
             ipc::dsp::import_eq_preset,
             ipc::dsp::export_eq_preset,
             ipc::config::export_app_config,
             ipc::config::import_app_config,
+            ipc::personal_data::load_personal_data,
+            ipc::personal_data::save_personal_data,
+            ipc::library::get_taskbar_track_info,
             ipc::visualizer::get_spectrum_frame,
             ipc::visualizer::get_analysis_frame,
             ipc::visualizer::reset_analysis_meters,
@@ -201,7 +205,7 @@ fn spawn_reveal_fallback(app: &tauri::AppHandle) {
 const TASKBAR_LYRICS_ALLOWED_COMMANDS: &[&str] = &[
     // 数据拉取（只读）
     "get_playback_snapshot",
-    "get_track_info",
+    "get_taskbar_track_info",
     // 播控按钮：播放/暂停、上一首、下一首、进度条拖动
     "toggle_play",
     "next_track",

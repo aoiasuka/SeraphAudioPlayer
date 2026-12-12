@@ -27,12 +27,12 @@ describe("声学分析性能记录", () => {
       recorder.poll({ ipcMs: 1, decodeMs: 0.1, outcome: "new" });
       recorder.draw({ ...sample, nowMs: time, frameGapMs: 1000 / 144 });
     }
-    const rows = getAnalysisPerformanceReport().immersive;
+    const rows = getAnalysisPerformanceReport().immersive!;
     expect(rows).toHaveLength(30);
     expect(rows.at(-1)).toMatchObject({ droppedFrames: 0, drawP95Ms: 2, ipcMs: 1, freshFrames: 63 });
     expect(warn.mock.calls.length).toBeLessThanOrEqual(8);
     // 导出的是副本，调用方不能修改内部历史。
-    rows[0].drawMs = 999;
-    expect(getAnalysisPerformanceReport().immersive[0].drawMs).toBe(2);
+    rows[0]!.drawMs = 999;
+    expect(getAnalysisPerformanceReport().immersive![0]!.drawMs).toBe(2);
   });
 });

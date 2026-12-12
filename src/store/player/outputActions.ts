@@ -155,7 +155,7 @@ export function createOutputActions(
   const taskbarQueue: Array<() => Promise<void>> = [];
   const drainTaskbar = async () => {
     while (taskbarQueue.length > 0) {
-      await taskbarQueue[0]();
+      await taskbarQueue[0]!();
       taskbarQueue.shift();
     }
   };
@@ -207,7 +207,7 @@ export function createOutputActions(
         const selectedDeviceId =
           currentDevice?.id ??
           normalized.find((device) => device.isDefault)?.id ??
-          normalized[0].id;
+          normalized[0]!.id;
         set({
           devices: normalized,
           currentDeviceId: selectedDeviceId,

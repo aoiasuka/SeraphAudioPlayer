@@ -151,6 +151,7 @@ export function getOrRenderScatterSlot(
     cache.nextSlot = (cache.nextSlot + 1) % cache.maxSlots;
   }
 
+  if (!slot) return null;
   const offCtx = slot.canvas.getContext("2d");
   if (!offCtx) return null;
   if (slot.canvas.width !== pixelW) slot.canvas.width = pixelW;
@@ -207,8 +208,8 @@ export function getOrRenderScatterHistory(
   configureScatterFrameCache(cache, w, h, dynScaleX, dynScaleY);
   const pixelW = Math.max(1, Math.round(w * dynScaleX));
   const pixelH = Math.max(1, Math.round(h * dynScaleY));
-  const firstPoints = history[0].points;
-  const lastPoints = history[history.length - 1].points;
+  const firstPoints = history[0]!.points;
+  const lastPoints = history[history.length - 1]!.points;
   const key = `${pixelW}x${pixelH}|${w.toFixed(2)}x${h.toFixed(2)}|${maxPoints}|${styleKey}|${refTimeMs.toFixed(2)}`;
 
   const current = cache.history;
@@ -233,7 +234,7 @@ export function getOrRenderScatterHistory(
   offCtx.clearRect(0, 0, w, h);
   offCtx.save();
   for (let i = 0; i < history.length; i += 1) {
-    const sample = history[i];
+    const sample = history[i]!;
     if (!sample.points.length) continue;
     const ageFrames = Math.max(0, (refTimeMs - sample.capturedAtMs) / intervalMs);
     const alpha = baseAlpha * Math.pow(decayBase, ageFrames);

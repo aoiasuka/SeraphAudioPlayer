@@ -1,0 +1,20 @@
+name: Bug 报告
+description: 提供可复现的问题及版本信息
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本与 Windows 版本
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤、实际结果和预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志与输出设备信息
+      description: 请勿提供 Cookie、账号凭据或私人曲库。

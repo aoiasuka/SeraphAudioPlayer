@@ -58,11 +58,11 @@ describe("歌词稿：排除规则与逐字/译文/音译", () => {
     const words = karaoke.querySelectorAll(".karaoke-word");
     expect(words).toHaveLength(2);
     // currentTime=11：第一个音节唱到一半，第二个未开始
-    expect(words[0]).toHaveAttribute("data-progress", "0.50");
-    expect(words[1]).toHaveAttribute("data-progress", "0.00");
+    expect(words[0]!).toHaveAttribute("data-progress", "0.50");
+    expect(words[1]!).toHaveAttribute("data-progress", "0.00");
     // 回归：文字色必须是具体颜色，不能靠 currentColor（音节自身透明会连带整行不可见）
-    expect((words[0] as HTMLElement).style.color).toBe("var(--ink)");
-    expect((words[0] as HTMLElement).style.backgroundImage).not.toContain("currentColor");
+    expect((words[0]! as HTMLElement).style.color).toBe("var(--ink)");
+    expect((words[0]! as HTMLElement).style.backgroundImage).not.toContain("currentColor");
     expect(screen.getByText("你好世界")).toBeInTheDocument();
     expect(screen.getByText("ha-ro")).toBeInTheDocument();
     expect(screen.getByText("作词：某人")).toBeInTheDocument();
@@ -105,10 +105,10 @@ describe("歌词稿：排除规则与逐字/译文/音译", () => {
     usePlayerStore.setState({ currentTime: 11, outputLatency: 0.5 });
     render(<LyricsPanel />);
     const karaoke = screen.getByTestId("karaoke-line");
-    expect(karaoke.querySelectorAll(".karaoke-word")[0]).toHaveAttribute("data-progress", "0.25");
+    expect(karaoke.querySelectorAll(".karaoke-word")[0]!).toHaveAttribute("data-progress", "0.25");
     // 延迟归零后恢复到 11s 的进度（首音节唱到一半）
     act(() => usePlayerStore.setState({ outputLatency: 0 }));
-    expect(karaoke.querySelectorAll(".karaoke-word")[0]).toHaveAttribute("data-progress", "0.50");
+    expect(karaoke.querySelectorAll(".karaoke-word")[0]!).toHaveAttribute("data-progress", "0.50");
     // 延迟大到可听位置退回上一句（9.5s < 10s）：当前行切回行级歌词，不再有逐字节点
     act(() => usePlayerStore.setState({ outputLatency: 1.5 }));
     expect(screen.queryByTestId("karaoke-line")).toBeNull();
@@ -178,8 +178,8 @@ describe("歌词稿：角色渲染与多活动区间（B2）", () => {
     expect(karaokes).toHaveLength(3);
     const activeRows = container.querySelectorAll("[data-active='true']");
     expect(activeRows).toHaveLength(2);
-    expect(activeRows[0].textContent).toContain("You sing");
-    expect(activeRows[1].textContent).toContain("Then I join");
+    expect(activeRows[0]!.textContent).toContain("You sing");
+    expect(activeRows[1]!.textContent).toContain("Then I join");
     expect(credits).not.toHaveAttribute("data-active");
 
     // 21s：第一句唱完，只剩第二句活动

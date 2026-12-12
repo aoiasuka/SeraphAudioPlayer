@@ -40,6 +40,14 @@ export default defineConfig(async () => ({
         main: path.resolve(__dirname, "index.html"),
         taskbar: path.resolve(__dirname, "taskbar.html"),
       },
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (/\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
+          if (id.includes("/lucide-react/")) return "icons";
+          if (id.includes("/@tauri-apps/")) return "tauri";
+        },
+      },
     },
   },
 }));

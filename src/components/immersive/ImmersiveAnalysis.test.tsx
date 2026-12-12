@@ -75,7 +75,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
     bridge.invoke.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
     render(<ImmersiveAnalysis />);
     await advance(0);
-    const oldId = bridge.invoke.mock.calls[0][1].request.requestId as string;
+    const oldId = bridge.invoke.mock.calls[0]![1]!.request.requestId as string;
     fireEvent.click(screen.getByRole("button", { name: "冻结画面" }));
     complete(frame(oldId, 100, -1));
     await advance(100);
@@ -84,7 +84,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
     fireEvent.click(screen.getByRole("button", { name: "继续分析" }));
     await advance(60);
     expect(screen.getByLabelText("声道相关度")).toHaveTextContent("+");
-    expect(bridge.invoke.mock.calls[1][1].request.requestId).not.toBe(oldId);
+    expect(bridge.invoke.mock.calls[1]![1]!.request.requestId).not.toBe(oldId);
   });
 
   it("隐藏停止取帧和绘制；恢复可继续，暂停停止 IPC", async () => {
@@ -112,7 +112,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
     bridge.invoke.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
     const { rerender } = render(<ImmersiveAnalysis key="track-a" />);
     await advance(0);
-    const oldId = bridge.invoke.mock.calls[0][1].request.requestId as string;
+    const oldId = bridge.invoke.mock.calls[0]![1]!.request.requestId as string;
     rerender(<ImmersiveAnalysis key="track-b" />);
     await advance(100);
     expect(bridge.invoke).toHaveBeenCalledTimes(1);
@@ -120,7 +120,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
     complete(frame(oldId, 100, -1));
     await advance(60);
     expect(screen.getByLabelText("声道相关度")).toHaveTextContent("+");
-    expect(bridge.invoke.mock.calls[1][1].request.sessionId).not.toBe(bridge.invoke.mock.calls[0][1].request.sessionId);
+    expect(bridge.invoke.mock.calls[1]![1]!.request.sessionId).not.toBe(bridge.invoke.mock.calls[0]![1]!.request.sessionId);
   });
 
   it("进入沉浸分析时后台分析页让出轮询，退出后恢复原分析页", async () => {
@@ -130,7 +130,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
     }
     render(<Harness />);
     await advance(50);
-    const backgroundSession = bridge.invoke.mock.calls[0][1].request.sessionId;
+    const backgroundSession = bridge.invoke.mock.calls[0]![1]!.request.sessionId;
     act(() => useImmersiveStore.getState().open());
     const atOpen = bridge.invoke.mock.calls.length;
     await advance(120);
@@ -229,10 +229,10 @@ describe("沉浸分析的真实数据与生命周期", () => {
     vi.stubGlobal("devicePixelRatio", 3);
     render(<ImmersiveAnalysis />);
     await advance(260);
-    const request = bridge.invoke.mock.calls[0][1].request;
+    const request = bridge.invoke.mock.calls[0]![1]!.request;
     act(() => useAnalysisSettingsStore.getState().setFieldQualityMode("eco"));
     await advance(100);
-    const last = bridge.invoke.mock.calls.at(-1)![1];
+    const last = bridge.invoke.mock.calls.at(-1)![1]!;
     expect(last.request).toEqual(request);
     expect(last.demand).toMatchObject({ fieldPoints: 480, intervalMs: 16 });
     const dynamic = screen.getByRole("img", { name: "左右声道矢量图" }) as HTMLCanvasElement;
@@ -266,8 +266,8 @@ describe("沉浸分析的真实数据与生命周期", () => {
     const demands = bridge.invoke.mock.calls.map(([, args]) => args.demand.fieldPoints);
     expect(demands).toContain(960);
     expect(demands.at(-1)).toBe(480);
-    expect(bridge.invoke.mock.calls.at(-1)![1].demand.intervalMs).toBe(16);
-    const session = bridge.invoke.mock.calls[0][1].request.sessionId;
+    expect(bridge.invoke.mock.calls.at(-1)![1]!.demand.intervalMs).toBe(16);
+    const session = bridge.invoke.mock.calls[0]![1]!.request.sessionId;
     expect(bridge.invoke.mock.calls.every(([, args]) => args.request.sessionId === session)).toBe(true);
   });
 
@@ -322,7 +322,7 @@ describe("沉浸分析的真实数据与生命周期", () => {
     expect(spectra.length - movingSpectrumStart).toBeGreaterThanOrEqual(29);
     expect(spectra.length - movingSpectrumStart).toBeLessThanOrEqual(31);
     expect(requestAnimationFrame).not.toHaveBeenCalled();
-    expect(bridge.invoke.mock.calls.at(-1)![1].demand.intervalMs).toBe(16);
+    expect(bridge.invoke.mock.calls.at(-1)![1]!.demand.intervalMs).toBe(16);
   });
 
   it("纯浏览器不伪造分析数据，冻结、画质切换和键盘游标仍可使用", async () => {

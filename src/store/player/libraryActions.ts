@@ -342,7 +342,7 @@ export function createLibraryActions(
           return item;
         }
         const trackIds = [...item.trackIds];
-        [trackIds[index], trackIds[target]] = [trackIds[target], trackIds[index]];
+        [trackIds[index], trackIds[target]] = [trackIds[target]!, trackIds[index]!];
         return { ...item, trackIds };
       }),
     }));
@@ -532,7 +532,7 @@ export function createLibraryActions(
       });
 
       const summary = tracks.length === 1 && deleted.size === 1
-        ? `已从曲库移除：${tracks[0].title}`
+        ? `已从曲库移除：${tracks[0]!.title}`
         : `已删除 ${deleted.size} 首曲目`;
       get().showNotification(
         `${summary}${result.deletedFiles > 0 ? `，清理 ${result.deletedFiles} 个缓存音频文件` : ""}` +
@@ -608,7 +608,7 @@ export function createLibraryActions(
         // 启动恢复播放进度：仅在未开播、进度仍为 0 的水合场景下应用持久化
         // 位置（钳制到曲目时长内）；曲目已不存在则清零，避免下次误恢复。
         // v0.4.2：记忆播放关闭时不恢复位置。
-        const restoredTrack = remapped >= 0 ? merged.playlist[remapped] : null;
+        const restoredTrack = remapped >= 0 ? merged.playlist[remapped] ?? null : null;
         const shouldRestoreTime =
           state.rememberPlayback &&
           !state.isPlaying &&

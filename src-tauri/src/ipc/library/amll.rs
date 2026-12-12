@@ -156,10 +156,18 @@ fn build_amll_client(custom: bool) -> Result<Client, String> {
     } else {
         guarded_redirect_policy(is_safe_amll_ttml_url)
     };
-    Client::builder()
+    let builder = Client::builder()
         .default_headers(headers)
         .timeout(Duration::from_secs(12))
-        .redirect(redirect)
+        .redirect(redirect);
+    let builder = if custom {
+        builder
+            .no_proxy()
+            .dns_resolver(std::sync::Arc::new(crate::ipc::public_dns::PublicDns))
+    } else {
+        builder
+    };
+    builder
         .build()
         .map_err(|err| format!("failed to create AMLL client: {err}"))
 }

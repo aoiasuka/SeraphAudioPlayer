@@ -60,8 +60,8 @@ describe("FE2-01 个人数据导出 / 导入", () => {
       JSON.stringify({
         kind: "seraph-personal-data",
         liked: { a: true, b: "yes" },
-        likedAt: { a: "x" },
-        userPlaylists: [null, { id: "" }, { id: "p", trackIds: ["a", 3] }],
+        likedAt: { a: "x", negative: -1, fractional: 1.5, unsafe: Number.MAX_SAFE_INTEGER + 1 },
+        userPlaylists: [null, { id: "" }, { id: "p", trackIds: ["a", 3], createdAt: -5 }],
       })
     );
     expect(parsed.liked).toEqual({ a: true });

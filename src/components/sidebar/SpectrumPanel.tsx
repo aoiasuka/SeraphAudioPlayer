@@ -76,13 +76,14 @@ export function SpectrumPanel() {
       const target = targetRef.current;
       for (let i = 0; i < bins.length; i += 1) {
         const goal = Math.min(1, Math.max(0, target[i] ?? 0));
-        const k = goal > bins[i] ? kAttack : kRelease;
-        bins[i] += (goal - bins[i]) * k;
+        const previous = bins[i] ?? 0;
+        const k = goal > previous ? kAttack : kRelease;
+        bins[i] = previous + (goal - previous) * k;
       }
       const gap = 2;
       const barWidth = (width - gap * (bins.length - 1)) / bins.length;
       for (let i = 0; i < bins.length; i += 1) {
-        const level = Math.min(1, Math.max(0, bins[i]));
+        const level = Math.min(1, Math.max(0, bins[i] ?? 0));
         const barHeight = Math.max(1, level * (height - 2));
         const x = i * (barWidth + gap);
         // 高电平柱透出印章红，其余墨色，贴合档案视觉

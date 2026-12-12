@@ -88,7 +88,7 @@ describe("BUG-01：任务栏设置必须独立持久化", () => {
     storage.setItem("audit-player", { state: { ...state, [field]: value }, version: 3 });
     vi.advanceTimersByTime(301);
     window.dispatchEvent(new Event("pagehide"));
-    expect(JSON.parse(localStorage.getItem("audit-player")!).state[field]).toBe(value);
+    expect(JSON.parse(localStorage.getItem("audit-player")!).state[field]!).toBe(value);
   });
 });
 
@@ -219,7 +219,7 @@ it("BUG-05：续播配置等待期间的最新定位在实际起播时生效", a
   await flush();
   const plays = invokeMock.mock.calls.filter(([command]) => command === "play");
   expect(plays).toHaveLength(1);
-  expect(plays[0][1]).toMatchObject({ trackId: "seek-during-driver", startSeconds: 40 });
+  expect(plays[0]![1]!).toMatchObject({ trackId: "seek-during-driver", startSeconds: 40 });
 });
 
 it("BUG-06：水合静音设置时必须同步引擎音量，供系统媒体键直接起播", async () => {

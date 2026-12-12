@@ -80,9 +80,9 @@ describe("收藏时间", () => {
     usePlayerStore.getState().normalizeLibrary();
     const state = usePlayerStore.getState();
     expect(state.playlist).toHaveLength(1);
-    const survivor = state.playlist[0].id;
-    expect(state.liked[survivor]).toBe(true);
-    expect(state.likedAt[survivor]).toBe(900);
+    const survivor = state.playlist[0]!.id;
+    expect(state.liked[survivor]!).toBe(true);
+    expect(state.likedAt[survivor]!).toBe(900);
   });
 });
 
@@ -102,7 +102,7 @@ describe("批量加入歌单", () => {
 
     expect(added).toBe(2);
     expect(updates).toBe(1);
-    expect(usePlayerStore.getState().userPlaylists[0].trackIds).toEqual(["a", "b", "c"]);
+    expect(usePlayerStore.getState().userPlaylists[0]!.trackIds).toEqual(["a", "b", "c"]);
     expect(usePlayerStore.getState().notification?.text).toContain("2 首");
   });
 

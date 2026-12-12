@@ -28,6 +28,26 @@ where
         .map_err(IpcError::from)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::error::IpcErrorCode;
+
+    #[tokio::test]
+    async fn blocking_control_failure_and_panic_return_structured_errors() {
+        assert_eq!(run_blocking(|| Ok::<_, String>(42)).await.unwrap(), 42);
+        let failed = run_blocking::<(), _>(|| Err("device disconnected".into()))
+            .await
+            .unwrap_err();
+        assert_eq!(failed.code, IpcErrorCode::Internal);
+        assert!(failed.message.contains("device disconnected"));
+        let panicked = run_blocking::<(), _>(|| panic!("simulated driver panic"))
+            .await
+            .unwrap_err();
+        assert!(panicked.message.contains("playback task panicked"));
+    }
+}
+
 /// async（BE-04）：同步命令在主线程执行，首次同步要反序列化整个队列（5 万首约 10 MB）。
 /// 请求乱序由 `sync.sequence` 在后端校验，不依赖命令的执行顺序。
 #[tauri::command]

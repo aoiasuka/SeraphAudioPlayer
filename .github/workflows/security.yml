@@ -1,0 +1,44 @@
+name: Workflow and supply chain checks
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install workflow checker
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Check workflow syntax
+        run: '"$(go env GOPATH)/bin/actionlint"'
+      - name: Check workflow security
+        run: pipx run --spec zizmor==1.33.1 zizmor --offline .github/workflows
+      - name: Install OSV scanner
+        run: go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
+      - name: Scan frontend dependencies
+        run: '"$(go env GOPATH)/bin/osv-scanner" scan source --lockfile=package-lock.json'
+      # Cargo.lock 包含 Linux/macOS 框架依赖和未维护公告，完整报告保留。
+      # Windows 实际依赖的漏洞/unsound 门禁由 CI 和 Release 的 cargo-deny 执行。
+      - name: Report all Rust lockfile advisories
+        run: |
+          set +e
+          "$(go env GOPATH)/bin/osv-scanner" scan source --lockfile=Cargo.lock --format=json --output-file=osv-rust.json
+          result=$?
+          set -e
+          if [ "$result" -eq 1 ]; then
+            echo '::warning::Rust full-lockfile advisories found; review osv-rust.json and the Windows cargo-deny gate.'
+          elif [ "$result" -ne 0 ]; then
+            exit "$result"
+          fi
+          cat osv-rust.json >> "$GITHUB_STEP_SUMMARY"

@@ -32,11 +32,16 @@ pub async fn get_playlist(
     static MAINTENANCE_STARTED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
     if !MAINTENANCE_STARTED.swap(true, Ordering::AcqRel) {
+        let app_for_covers = app.clone();
+        tauri::async_runtime::spawn(async move {
+            super::remote_covers::backfill_remote_covers(&app_for_covers).await;
+        });
         tauri::async_runtime::spawn_blocking(move || {
             let covers_changed = backfill_missing_covers(&app);
             // LIB5-01：存量曲目补读音轨号、碟号、专辑艺术家（一次性）
             let positions_changed = backfill_album_positions(&app);
-            if covers_changed || positions_changed {
+            let fingerprints_changed = backfill_content_fingerprints(&app);
+            if covers_changed || positions_changed || fingerprints_changed {
                 let _ = app.emit("seraph://library-updated", ());
             }
             gc_orphan_covers(&app);
@@ -76,6 +81,70 @@ pub async fn delete_track(app: AppHandle, track: DeleteTrackRequest) -> IpcResul
                 format!("delete_track task panicked: {err}"),
             )
         })?
+}
+
+/// 歌词条只获得显示必需字段，不暴露音频路径与来源身份。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskbarTrackInfo {
+    id: String,
+    title: String,
+    artist: String,
+    cover: String,
+    duration: u64,
+    lyrics: LyricDocument,
+}
+
+#[tauri::command]
+pub async fn get_taskbar_track_info(
+    app: AppHandle,
+    track_id: String,
+) -> IpcResult<Option<TaskbarTrackInfo>> {
+    let track = get_track_info(app, track_id).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(track.map(|track| {
+            let cover = taskbar_cover_data_url(&track.cover).unwrap_or_default();
+            TaskbarTrackInfo {
+                id: track.id,
+                title: track.title,
+                artist: track.artist,
+                cover,
+                duration: track.duration,
+                lyrics: track.lyrics,
+            }
+        }))
+    })
+    .await
+    .map_err(|err| IpcError::from(err.to_string()))?
+}
+
+fn taskbar_cover_data_url(path: &str) -> Option<String> {
+    if !matches!(
+        crate::ipc::path_guard::path_location(Path::new(path)),
+        crate::ipc::path_guard::PathLocation::Local
+    ) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let ext = cover_image_extension(None, &bytes)?;
+    let mime = match ext {
+        "jpg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    Some(format!(
+        "data:{mime};base64,{}",
+        BASE64_STANDARD.encode(bytes)
+    ))
 }
 
 fn delete_track_inner(app: &AppHandle, track: &DeleteTrackRequest) -> IpcResult<bool> {

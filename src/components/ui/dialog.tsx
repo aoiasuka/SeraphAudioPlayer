@@ -90,7 +90,7 @@ export function Dialog({ open, onClose, children, className, "aria-label": label
         const inside = active instanceof Node && container.contains(active) && active !== container;
         if (e.shiftKey ? (!inside || active === first) : (!inside || active === last)) {
           e.preventDefault();
-          (e.shiftKey ? last : first).focus();
+          (e.shiftKey ? last : first)?.focus();
         }
       }
     };

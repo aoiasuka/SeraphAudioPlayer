@@ -20,9 +20,9 @@ describe("声场散点密度", () => {
 
   it("余晖 10 帧、逐帧按 0.8 衰减，总墨量约 3.1 帧", () => {
     expect(IMMERSIVE_FIELD_TRAIL_ALPHA).toHaveLength(10);
-    expect(IMMERSIVE_FIELD_TRAIL_ALPHA[0]).toBe(0.7);
+    expect(IMMERSIVE_FIELD_TRAIL_ALPHA[0]!).toBe(0.7);
     for (let age = 1; age < IMMERSIVE_FIELD_TRAIL_ALPHA.length; age += 1) {
-      const ratio = IMMERSIVE_FIELD_TRAIL_ALPHA[age] / IMMERSIVE_FIELD_TRAIL_ALPHA[age - 1];
+      const ratio = IMMERSIVE_FIELD_TRAIL_ALPHA[age]! / IMMERSIVE_FIELD_TRAIL_ALPHA[age - 1]!;
       expect(ratio).toBeCloseTo(0.8, 1);
     }
     const total = IMMERSIVE_FIELD_TRAIL_ALPHA.reduce((sum, alpha) => sum + alpha, 0);

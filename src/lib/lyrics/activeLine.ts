@@ -23,8 +23,8 @@ export interface LyricGroup {
 
 export const SAME_TIMESTAMP_EPSILON_MS = 10;
 
-function roleOf(line: LyricLine) {
-  return line.role ?? "main";
+function roleOf(line: LyricLine | undefined) {
+  return line?.role ?? "main";
 }
 
 function sameStart(a: number, b: number) {
@@ -71,6 +71,7 @@ export function groupLyricsByTime(lyrics: LyricLine[]): LyricGroup[] {
 
     if (previous && sameStart(previous.startMs, line.startMs)) {
       const head = previous.lines[0];
+      if (!head) continue;
       const headRole = roleOf(head);
       if (role === "credit" && headRole === "credit") {
         previous.lines.push(line);
@@ -106,7 +107,7 @@ export function activeGroupIndex(groups: LyricGroup[], currentMs: number): numbe
 
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    if (currentMs + SAME_TIMESTAMP_EPSILON_MS >= groups[mid].startMs) {
+    if (currentMs + SAME_TIMESTAMP_EPSILON_MS >= groups[mid]!.startMs) {
       match = mid;
       low = mid + 1;
     } else {
@@ -180,11 +181,11 @@ export function activeGroupRange(
   if (latest < 0) return { primary: -1, active: [] };
   const active: number[] = [];
   for (let index = Math.max(0, latest - OVERLAP_LOOKBACK); index <= latest; index += 1) {
-    const end = groupEnd(groups[index]);
+    const end = groupEnd(groups[index]!);
     if (end === undefined ? index === latest : end > currentMs) active.push(index);
   }
   if (active.length === 0) active.push(latest);
-  return { primary: active[0], active };
+  return { primary: active[0] ?? latest, active };
 }
 
 /** 没有活动句：尚未到第一句，或歌词未同步（纯文本，见 `isUnsyncedLyrics`）。只读共享值。 */
@@ -235,7 +236,7 @@ export function groupHasWordTiming(group: LyricGroup | undefined): boolean {
  * 音节的有效终点：自身 `endMs`，缺省用下一音节起点，再缺省用行终点，都没有则视为零时长。
  */
 export function wordEndMs(words: LyricWord[], index: number, lineEndMs?: number): number {
-  const word = words[index];
+  const word = words[index]!;
   if (typeof word.endMs === "number") return word.endMs;
   const next = words[index + 1];
   if (next) return next.startMs;

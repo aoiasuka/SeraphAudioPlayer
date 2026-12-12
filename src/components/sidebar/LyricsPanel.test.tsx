@@ -78,7 +78,7 @@ describe("歌词滚动跟随", () => {
     render(<LyricsPanel />);
     scrollTo.mockClear();
     act(() => usePlayerStore.setState({
-      playlist: [{ ...tracks[0], lyrics: lyricDocument([{ startMs: 0, text: "替换后的开头" }, { startMs: 60000, text: "替换后的当前行" }]) }, tracks[1]],
+      playlist: [{ ...tracks[0]!, lyrics: lyricDocument([{ startMs: 0, text: "替换后的开头" }, { startMs: 60000, text: "替换后的当前行" }]) }, tracks[1]!],
     }));
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "instant" });
   });
@@ -182,7 +182,7 @@ describe("排除规则隐藏行", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开歌词设置" }));
     expect(usePlayerStore.getState().settingsOpen).toBe(true);
     expect(onOpenTab).toHaveBeenCalledTimes(1);
-    expect((onOpenTab.mock.calls[0][0] as CustomEvent).detail).toBe("lyrics");
+    expect((onOpenTab.mock.calls[0]![0]! as CustomEvent).detail).toBe("lyrics");
     window.removeEventListener("seraph:open-settings-tab", onOpenTab);
 
     // 真正没有歌词时仍是原文案

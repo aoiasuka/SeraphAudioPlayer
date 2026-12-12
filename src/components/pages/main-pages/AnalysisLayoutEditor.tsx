@@ -58,6 +58,19 @@ export function AnalysisLayoutEditor({
   const cbRef = useRef({ onChange, onRequestCancel });
   cbRef.current = { onChange, onRequestCancel };
 
+  const adjustWithKeyboard = (id: AnalysisPanelId, mode: "move" | "resize") =>
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      const deltas: Record<string, readonly [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const delta = deltas[event.key];
+      if (!delta || dragRef.current) return;
+      event.preventDefault();
+      const rect = layout[id];
+      const next = mode === "resize"
+        ? resizeItem(layout, visible, id, rect.w + delta[0], rect.h + delta[1])
+        : moveItem(layout, visible, id, rect.x + delta[0], rect.y + delta[1]);
+      if (next) onChange(next);
+    };
+
   // Esc：拖拽中回弹取消当次；空闲时请求退出编辑（由父级丢弃 draft）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -167,7 +180,7 @@ export function AnalysisLayoutEditor({
         gridTemplateRows: `repeat(${GRID_ROWS}, minmax(0,1fr))`,
         gap: "0.75rem",
         padding: "0.375rem",
-        // 图纸坐标网格（氛围线，1/12 周期；淡墨色固定值——项目色板无 CSS 变量）
+        // 图纸坐标网格（氛围线，1/12 周期）。
         backgroundImage:
           "linear-gradient(to right, rgba(43,39,34,0.15) 1px, transparent 1px)," +
           "linear-gradient(to bottom, rgba(43,39,34,0.15) 1px, transparent 1px)",
@@ -200,6 +213,10 @@ export function AnalysisLayoutEditor({
           >
             <div
               data-testid={`layout-handle-${id}`}
+              role="button"
+              tabIndex={0}
+              aria-label={`移动 ${info.title}，使用方向键`}
+              onKeyDown={adjustWithKeyboard(id, "move")}
               className={cn(
                 "flex items-center gap-2 border-b border-dashed border-line px-2 py-1",
                 active ? "cursor-grabbing" : "cursor-grab"
@@ -223,8 +240,10 @@ export function AnalysisLayoutEditor({
               </span>
             </div>
             <div
-              role="presentation"
-              aria-hidden
+              role="button"
+              tabIndex={0}
+              aria-label={`缩放 ${info.title}，使用方向键`}
+              onKeyDown={adjustWithKeyboard(id, "resize")}
               data-testid={`layout-resize-${id}`}
               className={cn(
                 "absolute bottom-0 right-0 h-4 w-4 cursor-nwse-resize border-b-[3px] border-r-[3px]",

@@ -430,6 +430,70 @@ fn acl_failure_prevents_session_write() {
     assert!(restrict_session_file_permissions(&path).is_err());
 }
 
+/// 从当前进程访问令牌读取 SID，不信任可被修改的 USERNAME 环境变量。
+#[cfg(windows)]
+fn current_user_sid() -> Result<String, String> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, LocalFree},
+        Security::{
+            Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenUser, TOKEN_QUERY,
+            TOKEN_USER,
+        },
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err("无法读取当前用户令牌，已中止会话写入".into());
+        }
+        let result = (|| {
+            let mut size = 0;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut size);
+            if size == 0 {
+                return Err("无法读取当前用户 SID".into());
+            }
+            // 保证 TOKEN_USER 对齐，系统填充的 SID 指针在此缓冲区存活期间有效。
+            let mut buffer = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+            if GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut size,
+            ) == 0
+            {
+                return Err("无法读取当前用户 SID".into());
+            }
+            let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
+            let mut text = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+                return Err("无法转换当前用户 SID".into());
+            }
+            let mut len = 0;
+            while *text.add(len) != 0 {
+                len += 1;
+            }
+            let sid = String::from_utf16(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            sid.map_err(|_| "当前用户 SID 格式无效".into())
+        })();
+        CloseHandle(token);
+        result
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn session_acl_uses_current_token_sid_on_a_real_temporary_file() {
+    let sid = current_user_sid().unwrap();
+    assert!(sid.starts_with("S-1-"));
+    let file = std::env::temp_dir().join(format!("seraph-acl-{}.json", std::process::id()));
+    fs::write(&file, b"{}").unwrap();
+    let result = restrict_session_file_permissions(&file);
+    fs::remove_file(file).unwrap();
+    result.unwrap();
+}
+
 pub(crate) fn restrict_session_file_permissions(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -444,10 +508,7 @@ pub(crate) fn restrict_session_file_permissions(path: &Path) -> Result<(), Strin
     #[cfg(windows)]
     {
         // 参数不经 shell；找不到当前用户时拒绝写盘，不回退授予整个 Users 组。
-        let user = std::env::var("USERNAME")
-            .ok()
-            .filter(|name| !name.trim().is_empty() && !name.contains(':'))
-            .ok_or_else(|| "无法确定当前用户，已中止会话文件写入".to_string())?;
+        let user = current_user_sid()?;
         // SEC3-02：系统目录取不到时同样拒绝写盘，不回退到按搜索顺序找 icacls
         let icacls = crate::ipc::path_guard::system32_tool("icacls.exe")
             .map_err(|err| format!("无法收窄会话文件权限，已中止写入：{err}"))?;
@@ -457,7 +518,7 @@ pub(crate) fn restrict_session_file_permissions(path: &Path) -> Result<(), Strin
             .arg(path)
             .arg("/inheritance:r")
             .arg("/grant:r")
-            .arg(format!("{user}:F"))
+            .arg(format!("*{user}:F"))
             .arg("/remove:g")
             // 使用 SID，不依赖系统本地化后的组名。
             .arg("*S-1-5-32-545")

@@ -132,7 +132,7 @@ describe("sanitizeUserPresets", () => {
       null,
     ]);
     expect(presets).toHaveLength(1);
-    expect(presets[0].id).toBe("a");
+    expect(presets[0]!.id).toBe("a");
   });
 
   it("非数组返回空表", () => {

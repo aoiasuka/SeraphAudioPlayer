@@ -1,8 +1,8 @@
 /**
  * 个人数据（收藏 + 自建歌单）的消毒、导出与导入合并（FE2-01）。
  *
- * 这两项只存在 WebView 的 localStorage 里，配置导出又明确排除它们，
- * 清理 WebView2 数据、重装或换机就全部丢失。这里提供独立的备份文件格式：
+ * 桌面模式持久化到 Rust 数据目录，浏览器预览仍使用 localStorage。
+ * 这里提供独立的备份文件格式，供换机与人工恢复：
  * 导入是「合并」而不是「覆盖」——本机已有的收藏和歌单一条都不会少。
  */
 import type { UserPlaylist } from "@/types/track";
@@ -42,7 +42,7 @@ export function sanitizeLikedAt(value: unknown): Record<string, number> {
   return Object.fromEntries(
     Object.entries(asRecord(value)).filter(
       (entry): entry is [string, number] =>
-        typeof entry[1] === "number" && Number.isFinite(entry[1])
+        typeof entry[1] === "number" && Number.isSafeInteger(entry[1]) && entry[1] >= 0
     )
   );
 }
@@ -59,7 +59,7 @@ export function sanitizeUserPlaylists(value: unknown): UserPlaylist[] {
     const raw = item as Record<string, unknown>;
     if (typeof raw.id !== "string" || !raw.id) return [];
     const createdAt =
-      typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt)
+      typeof raw.createdAt === "number" && Number.isSafeInteger(raw.createdAt) && raw.createdAt >= 0
         ? raw.createdAt
         : 0;
     return [

@@ -12,7 +12,7 @@ export function createConfirmedQueue<T>() {
   const queue: Array<() => Promise<void>> = [];
   const drain = async () => {
     while (queue.length > 0) {
-      await queue[0]();
+      await queue[0]!();
       queue.shift();
     }
   };
@@ -53,7 +53,7 @@ export function createConfirmedRecordQueue<K extends string, V>() {
   const queue: Array<() => Promise<void>> = [];
   const drain = async () => {
     while (queue.length > 0) {
-      await queue[0]();
+      await queue[0]!();
       queue.shift();
     }
   };

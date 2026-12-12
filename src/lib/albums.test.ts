@@ -26,7 +26,7 @@ describe("groupAlbums（LIB5-01）", () => {
       track("t1", { trackNumber: 1 }),
       track("none-b", {}),
     ]);
-    expect(album.tracks.map((item) => item.id)).toEqual(["t1", "d1t2", "none-a", "none-b", "d2t1"]);
+    expect(album!.tracks.map((item) => item.id)).toEqual(["t1", "d1t2", "none-a", "none-b", "d2t1"]);
   });
 
   it("整张专辑都没有音轨号时保持曲库顺序；年份与封面取组内第一个可用值", () => {
@@ -34,7 +34,7 @@ describe("groupAlbums（LIB5-01）", () => {
       track("b", {}),
       track("a", { albumYear: "1999", cover: "c.jpg" }),
     ]);
-    expect(album.tracks.map((item) => item.id)).toEqual(["b", "a"]);
+    expect(album!.tracks.map((item) => item.id)).toEqual(["b", "a"]);
     expect(album).toMatchObject({ year: "1999", cover: "c.jpg" });
   });
 });

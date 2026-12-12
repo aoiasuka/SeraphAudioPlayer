@@ -18,8 +18,8 @@ impl AudioStream {
 
     pub(crate) fn kind_rank(&self) -> u8 {
         match self.kind {
-            AudioKind::DolbyAtmos => 4,
-            AudioKind::Flac => 3,
+            AudioKind::DolbyAtmos => 3,
+            AudioKind::Flac => 4,
             AudioKind::Dolby => 2,
             AudioKind::Normal => 1,
         }
@@ -116,10 +116,10 @@ mod tests {
     }
 
     #[test]
-    fn prefers_dolby_atmos_when_ffmpeg_available() {
+    fn prefers_flac_over_dolby_atmos_even_when_ffmpeg_available() {
         let stream = select_audio_stream(dash_with_dolby_and_flac(), true, true, true)
             .expect("a stream should be selected");
-        assert!(matches!(stream.kind, AudioKind::DolbyAtmos));
+        assert!(matches!(stream.kind, AudioKind::Flac));
     }
 
     #[test]

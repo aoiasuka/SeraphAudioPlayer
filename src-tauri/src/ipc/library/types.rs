@@ -13,6 +13,12 @@ pub struct OutputDeviceInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ImportedTrack {
     pub id: String,
+    /// 内容 SHA-256；旧曲目补读后仍保留原 ID，改名再导入按指纹匹配。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_fingerprint: Option<String>,
+    /// 原始规格；旧展示字符串保留兼容，新增数据以数值字段为准。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_spec: Option<AudioSpec>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -47,6 +53,16 @@ pub struct ImportedTrack {
     /// 反序列化缺省为空文档。
     #[serde(default)]
     pub lyrics: LyricDocument,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSpec {
+    pub bit_depth: Option<u16>,
+    pub sample_rate: Option<u32>,
+    pub bitrate_bps: Option<u32>,
+    pub channels: Option<u16>,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

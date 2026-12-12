@@ -41,7 +41,7 @@ describe("analysis view ballistics (v0.4.6)", () => {
       now += 0.033;
       applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(1) }), now);
     }
-    expect(view.spectrumDb[10]).toBeGreaterThan(-3);
+    expect(view.spectrumDb[10]!).toBeGreaterThan(-3);
     expect(view.hasData).toBe(true);
   });
 
@@ -129,7 +129,7 @@ describe("analysis view ballistics (v0.4.6)", () => {
     const view = createAnalysisView();
     applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(1) }), 1);
     stepAnalysisView(view, 1.016);
-    const liveDb = view.spectrumDb[5];
+    const liveDb = view.spectrumDb[5]!;
 
     // 断流 2 秒：显示值应明显滑向地板
     let now = 1.3;
@@ -137,8 +137,8 @@ describe("analysis view ballistics (v0.4.6)", () => {
       now += 0.016;
       stepAnalysisView(view, now);
     }
-    expect(view.spectrumDb[5]).toBeLessThan(liveDb - 20);
-    expect(view.spectrumDb[5]).toBeGreaterThanOrEqual(SPECTRUM_DB_FLOOR);
+    expect(view.spectrumDb[5]!).toBeLessThan(liveDb - 20);
+    expect(view.spectrumDb[5]!).toBeGreaterThanOrEqual(SPECTRUM_DB_FLOOR);
   });
 
   it("keeps session values on null frames and clears them on session reset", () => {
@@ -174,18 +174,18 @@ describe("暂停后的频谱收尾", () => {
 
   it.each([30, 60, 144])("%i FPS 下从最高位置暂停，峰值线平滑回落并在 1–2 秒内收到底", (fps) => {
     const view = settleSpectrum(0);
-    expect(view.peakHoldDb[0]).toBeGreaterThan(-0.01);
+    expect(view.peakHoldDb[0]!).toBeGreaterThan(-0.01);
     let settledAt: number | null = null;
-    let previous = view.peakHoldDb[0];
+    let previous = view.peakHoldDb[0]!;
     for (let i = 1; i <= fps * 2; i++) {
       const elapsed = i / fps;
       stepAnalysisView(view, 2 + elapsed);
       for (let bin = 0; bin < ANALYSIS_BIN_COUNT; bin++) {
-        expect(view.peakHoldDb[bin]).toBeGreaterThanOrEqual(view.spectrumDb[bin]);
-        expect(view.peakHoldDb[bin]).toBeGreaterThanOrEqual(SPECTRUM_DB_FLOOR);
+        expect(view.peakHoldDb[bin]!).toBeGreaterThanOrEqual(view.spectrumDb[bin]!);
+        expect(view.peakHoldDb[bin]!).toBeGreaterThanOrEqual(SPECTRUM_DB_FLOOR);
       }
-      expect(view.peakHoldDb[0]).toBeLessThanOrEqual(previous + 0.00001);
-      previous = view.peakHoldDb[0];
+      expect(view.peakHoldDb[0]!).toBeLessThanOrEqual(previous + 0.00001);
+      previous = view.peakHoldDb[0]!;
       if (elapsed > 0.4 && elapsed < 0.6) {
         expect(previous).toBeLessThan(-5);
         expect(previous).toBeGreaterThan(SPECTRUM_DB_FLOOR + 1);
@@ -194,44 +194,44 @@ describe("暂停后的频谱收尾", () => {
     }
     expect(settledAt).toBeGreaterThan(1);
     expect(settledAt).toBeLessThan(1.6);
-    expect(view.peakHoldDb[0]).toBe(SPECTRUM_DB_FLOOR);
-    expect(view.spectrumDb[0]).toBe(SPECTRUM_DB_FLOOR);
+    expect(view.peakHoldDb[0]!).toBe(SPECTRUM_DB_FLOOR);
+    expect(view.spectrumDb[0]!).toBe(SPECTRUM_DB_FLOOR);
   });
 
   it("播放中的静音片段仍保持慢速峰值回落", () => {
     const view = settleSpectrum(-12);
-    const held = view.peakHoldDb[0];
+    const held = view.peakHoldDb[0]!;
     for (let i = 1; i <= 60; i++) {
       const now = 2 + i / 60;
       applyAnalysisFrame(view, frame(), now); // 持续收到真实静音帧，未发生暂停/断流
       stepAnalysisView(view, now);
     }
-    expect(view.peakHoldDb[0]).toBeCloseTo(held - 3.5, 3);
-    expect(view.spectrumDb[0]).toBeLessThan(-70);
+    expect(view.peakHoldDb[0]!).toBeCloseTo(held - 3.5, 3);
+    expect(view.spectrumDb[0]!).toBeLessThan(-70);
   });
 
   it("短暂的数据间隔不会触发暂停的快速收尾", () => {
     const view = settleSpectrum(-12);
-    const held = view.peakHoldDb[0];
+    const held = view.peakHoldDb[0]!;
     for (let i = 1; i <= 12; i++) stepAnalysisView(view, 2 + i / 60);
-    expect(view.peakHoldDb[0]).toBeCloseTo(held, 3);
-    expect(view.spectrumDb[0]).toBeCloseTo(-12, 3);
+    expect(view.peakHoldDb[0]!).toBeCloseTo(held, 3);
+    expect(view.spectrumDb[0]!).toBeCloseTo(-12, 3);
   });
 
   it("暂停收尾期间恢复播放，重新跟随新频谱并退出快速回落", () => {
     const view = settleSpectrum(0);
     for (let i = 1; i <= 48; i++) stepAnalysisView(view, 2 + i / 60);
-    const pausedPeak = view.peakHoldDb[0];
+    const pausedPeak = view.peakHoldDb[0]!;
     applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(1) }), 2.8);
     stepAnalysisView(view, 2.8 + 1 / 60);
-    expect(view.peakHoldDb[0]).toBeGreaterThan(pausedPeak + 5);
-    expect(view.peakHoldDb[0]).toBeGreaterThanOrEqual(view.spectrumDb[0]);
+    expect(view.peakHoldDb[0]!).toBeGreaterThan(pausedPeak + 5);
+    expect(view.peakHoldDb[0]!).toBeGreaterThanOrEqual(view.spectrumDb[0]!);
     for (let i = 2; i <= 60; i++) {
       const now = 2.8 + i / 60;
       applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(1) }), now);
       stepAnalysisView(view, now);
     }
-    expect(view.peakHoldDb[0]).toBeGreaterThan(-0.01);
+    expect(view.peakHoldDb[0]!).toBeGreaterThan(-0.01);
   });
 });
 
@@ -243,8 +243,8 @@ describe("analysis view v0.4.8 additions", () => {
     applyAnalysisFrame(view, frame({ waveform, sampleRate: 48000 }), 1);
 
     expect(view.wave.points).toBe(4);
-    expect(view.wave.l[0]).toBeCloseTo(1, 3);
-    expect(view.wave.r[0]).toBeCloseTo(-0.5, 2);
+    expect(view.wave.l[0]!).toBeCloseTo(1, 3);
+    expect(view.wave.r[0]!).toBeCloseTo(-0.5, 2);
     // 每点代表 2 帧（后端抽取步长）→ 窗口 = 8 帧 / 48000
     expect(view.wave.windowSec).toBeCloseTo(8 / 48000, 8);
   });
@@ -290,7 +290,7 @@ describe("analysis view v0.4.8 additions", () => {
       now += 0.016;
       stepAnalysisView(view, now);
     }
-    expect(Math.abs(view.wave.l[0])).toBeLessThan(0.05);
+    expect(Math.abs(view.wave.l[0]!)).toBeLessThan(0.05);
   });
 
   it("rAF 步进在两次 IPC 帧之间按 144Hz 细粒度平滑逼近目标", () => {
@@ -299,14 +299,14 @@ describe("analysis view v0.4.8 additions", () => {
     stepAnalysisView(view, 1.007);
     applyAnalysisFrame(view, frame({ spectrum: new Array(ANALYSIS_BIN_COUNT).fill(1), rmsLeft: 0.5 }), 1.016);
 
-    const before = view.spectrumDb[0];
+    const before = view.spectrumDb[0]!;
     const rmsBefore = view.levels.l.rmsDb;
     stepAnalysisView(view, 1.023); // +7ms (144Hz 一帧)
-    const mid = view.spectrumDb[0];
+    const mid = view.spectrumDb[0]!;
     const rmsMid = view.levels.l.rmsDb;
     stepAnalysisView(view, 1.030); // 再 +7ms
     expect(mid).toBeGreaterThan(before);
-    expect(view.spectrumDb[0]).toBeGreaterThan(mid);
+    expect(view.spectrumDb[0]!).toBeGreaterThan(mid);
     expect(rmsMid).toBeGreaterThan(rmsBefore);
     expect(view.levels.l.rmsDb).toBeGreaterThan(rmsMid);
   });

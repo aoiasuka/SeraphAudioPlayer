@@ -41,6 +41,13 @@ export function AmllUrlDialog({ open, onClose }: { open: boolean; onClose: () =>
   const [testResult, setTestResult] = useState<AmllTtmlDbTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   const canTest = isTauriRuntime();
+  const openHelp = (url: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isTauriRuntime()) return;
+    event.preventDefault();
+    void invoke("open_help_url", { url }).catch((error) => {
+      usePlayerStore.getState().showNotification(`打开帮助页面失败：${normalizeIpcError(error).message}`, "error");
+    });
+  };
 
   useEffect(() => {
     if (open) {
@@ -169,10 +176,10 @@ export function AmllUrlDialog({ open, onClose }: { open: boolean; onClose: () =>
         </p>
         <p className="font-tw text-[10px] leading-relaxed text-ink3">
           相关：
-          <a className="mx-1 underline hover:text-ink" href={AMLL_LINKS.repo} target="_blank" rel="noreferrer">核心仓库</a>·
-          <a className="mx-1 underline hover:text-ink" href={AMLL_LINKS.apiDocs} target="_blank" rel="noreferrer">官方 API 文档</a>·
-          <a className="mx-1 underline hover:text-ink" href={AMLL_LINKS.search} target="_blank" rel="noreferrer">在线检索</a>·
-          <a className="mx-1 underline hover:text-ink" href={AMLL_LINKS.tool} target="_blank" rel="noreferrer">TTML 制作工具</a>
+          <a className="mx-1 underline hover:text-ink" href={AMLL_LINKS.repo} onClick={openHelp(AMLL_LINKS.repo)} target="_blank" rel="noreferrer">核心仓库</a>·
+          <a className="mx-1 underline hover:text-ink" href={AMLL_LINKS.apiDocs} onClick={openHelp(AMLL_LINKS.apiDocs)} target="_blank" rel="noreferrer">官方 API 文档</a>·
+          <a className="mx-1 underline hover:text-ink" href={AMLL_LINKS.search} onClick={openHelp(AMLL_LINKS.search)} target="_blank" rel="noreferrer">在线检索</a>·
+          <a className="mx-1 underline hover:text-ink" href={AMLL_LINKS.tool} onClick={openHelp(AMLL_LINKS.tool)} target="_blank" rel="noreferrer">TTML 制作工具</a>
         </p>
         {testResult || testError ? (
           <div

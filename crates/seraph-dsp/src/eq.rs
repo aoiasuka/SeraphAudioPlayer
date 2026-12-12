@@ -525,6 +525,36 @@ fn coeffs_magnitude_db(coeffs: &BiquadCoeffs, freq: f32, sample_rate: f32) -> f3
 mod tests {
     use super::*;
 
+    #[test]
+    fn response_matches_frontend_shared_fixture_at_four_sample_rates() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            sample_rate: f32,
+            preamp: f32,
+            bands: Vec<EqBand>,
+            freqs: Vec<f32>,
+            expected: Vec<f64>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/eq-response.json"
+        )))
+        .unwrap();
+        for case in cases {
+            for (freq, expected) in case.freqs.iter().zip(case.expected.iter()) {
+                let actual =
+                    combined_response_db(case.preamp, &case.bands, *freq, case.sample_rate);
+                assert!(
+                    (f64::from(actual) - expected).abs() < 0.0001,
+                    "{}Hz @ {}: {actual} != {expected}",
+                    freq,
+                    case.sample_rate
+                );
+            }
+        }
+    }
+
     fn peaking(freq: f32, gain: f32, q: f32) -> EqBand {
         EqBand {
             kind: BandKind::Peaking,

@@ -45,9 +45,9 @@ describe("pollVisualizer（VIZ-01 二进制帧）", () => {
       request: { sessionId: "session-a", requestId: expect.stringMatching(/^session-a:/) },
     });
     expect(frames).toHaveLength(1);
-    expect(frames[0].bins).toBeInstanceOf(Float32Array);
-    expect(Array.from(frames[0].bins)).toEqual([0, 0.5, 1]);
-    expect(frames[0].peakRight).toBe(0.75);
+    expect(frames[0]!.bins).toBeInstanceOf(Float32Array);
+    expect(Array.from(frames[0]!.bins)).toEqual([0, 0.5, 1]);
+    expect(frames[0]!.peakRight).toBe(0.75);
   });
 
   it("分析命令带上需求；还没有帧（空字节串）时不回调", async () => {
@@ -72,7 +72,7 @@ describe("pollVisualizer（VIZ-01 二进制帧）", () => {
     ];
     let call = 0;
     bridge.invoke.mockImplementation(async (_command: string, args: { request: { requestId: string } }) => {
-      const reply = replies[Math.min(call, replies.length - 1)];
+      const reply = replies[Math.min(call, replies.length - 1)]!;
       call += 1;
       return reply(args.request.requestId);
     });
@@ -98,7 +98,7 @@ describe("pollVisualizer（VIZ-01 二进制帧）", () => {
     await tick(300);
     stop();
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain("get_analysis_frame");
+    expect(String(warn.mock.calls[0]![0]!)).toContain("get_analysis_frame");
     expect(onFrame).toHaveBeenCalled();
   });
 
@@ -111,15 +111,15 @@ describe("pollVisualizer（VIZ-01 二进制帧）", () => {
     const seen: VisualizerPollSample[] = [];
     const stop = pollVisualizer("get_analysis_frame", "quality", onFrame, () => demand, { onPoll: (sample) => seen.push(sample) });
     await tick(0);
-    const oldRequest = bridge.invoke.mock.calls[0][1].request;
+    const oldRequest = bridge.invoke.mock.calls[0]![1]!.request;
     demand = { ...demand, fieldPoints: 480, intervalMs: 32 };
     complete(analysisFrame(oldRequest.requestId, 10, -1));
     await tick(80);
     stop();
-    expect(seen[0].outcome).toBe("stale");
+    expect(seen[0]!.outcome).toBe("stale");
     expect(onFrame).toHaveBeenCalledTimes(1);
-    expect(onFrame.mock.calls[0][0].sequence).toBe(11);
-    expect(bridge.invoke.mock.calls[1][1]).toEqual({ request: oldRequest, demand });
+    expect(onFrame.mock.calls[0]![0]!.sequence).toBe(11);
+    expect(bridge.invoke.mock.calls[1]![1]!).toEqual({ request: oldRequest, demand });
   });
 
   it("重复帧和空帧不会使请求速率超过正常的 16ms 周期", async () => {

@@ -153,7 +153,7 @@ export function createAdaptiveFieldQuality(options: AdaptiveFieldQualityOptions 
   };
 
   const activeProfile = (): FieldQualityProfile =>
-    mode === "auto" ? FIELD_QUALITY_PROFILES[TIER_ORDER[tierIndex]] : FIELD_QUALITY_PROFILES[mode];
+    mode === "auto" ? FIELD_QUALITY_PROFILES[TIER_ORDER[tierIndex]!] : FIELD_QUALITY_PROFILES[mode];
 
   return {
     current(): FieldQualityProfile {

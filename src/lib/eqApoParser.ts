@@ -41,7 +41,7 @@ const APO_TYPE_MAP: Record<string, EqBandKind | undefined> = {
 function parsePreampLine(line: string): number | null {
   // "Preamp: -6.5 dB"（兼容 "+5.5" 的显式正号前缀）
   const match = line.match(/Preamp:\s*([+-]?\d+(?:\.\d+)?)\s*dB/i);
-  return match ? Number.parseFloat(match[1]) : null;
+  return match ? Number.parseFloat(match[1]!) : null;
 }
 
 function parseFilterLine(line: string): EqBand | null {
@@ -51,21 +51,21 @@ function parseFilterLine(line: string): EqBand | null {
 
   const typeMatch = line.match(/ON\s+([A-Z]+)\s/i);
   if (!typeMatch) return null;
-  const kind = APO_TYPE_MAP[typeMatch[1].toUpperCase()];
+  const kind = APO_TYPE_MAP[typeMatch[1]!.toUpperCase()];
   if (!kind) return null;
 
   const fcMatch = line.match(/Fc\s+([+-]?\d+(?:\.\d+)?)\s*Hz/i);
   if (!fcMatch) return null;
-  const freq = Number.parseFloat(fcMatch[1]);
+  const freq = Number.parseFloat(fcMatch[1]!);
   if (!Number.isFinite(freq) || freq <= 0) return null;
 
   // L-24：正则接受 "+5.5" 前缀——部分工具导出的正增益带显式加号，
   // 旧正则匹配不到会静默当 0（导入“成功”但无效果）
   const gainMatch = line.match(/Gain\s+([+-]?\d+(?:\.\d+)?)\s*dB/i);
-  const gain = gainMatch ? Number.parseFloat(gainMatch[1]) : 0;
+  const gain = gainMatch ? Number.parseFloat(gainMatch[1]!) : 0;
 
   const qMatch = line.match(/Q\s+([+-]?\d+(?:\.\d+)?)/i);
-  const q = qMatch ? Number.parseFloat(qMatch[1]) : 0.707;
+  const q = qMatch ? Number.parseFloat(qMatch[1]!) : 0.707;
 
   return {
     kind,
@@ -88,18 +88,18 @@ interface GraphicPoint {
 
 /** 在对数频率轴上对曲线线性插值（范围外取端点值）。 */
 function interpolateGraphicGain(points: GraphicPoint[], freq: number): number {
-  if (freq <= points[0].freq) return points[0].gain;
-  const last = points[points.length - 1];
+  if (freq <= points[0]!.freq) return points[0]!.gain;
+  const last = points[points.length - 1]!;
   if (freq >= last.freq) return last.gain;
   let lo = 0;
   let hi = points.length - 1;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (points[mid].freq <= freq) lo = mid;
+    if (points[mid]!.freq <= freq) lo = mid;
     else hi = mid;
   }
-  const left = points[lo];
-  const right = points[hi];
+  const left = points[lo]!;
+  const right = points[hi]!;
   const span = Math.log(right.freq / left.freq);
   if (!(span > 0)) return left.gain;
   const t = Math.log(freq / left.freq) / span;
@@ -112,10 +112,10 @@ function interpolateGraphicGain(points: GraphicPoint[], freq: number): number {
  */
 function resampleGraphicPoints(points: GraphicPoint[], count: number): GraphicPoint[] {
   if (points.length <= count) return points;
-  const logMin = Math.log(points[0].freq);
+  const logMin = Math.log(points[0]!.freq);
   // 频段中心不超过 16 kHz：44.1 kHz 下 20 kHz 已贴着奈奎斯特（22.05 kHz），
   // 那里的峰化滤波器被压得极窄、基本不起作用，放一个频段只会让拟合去追一个追不上的点。
-  const top = Math.max(points[0].freq, Math.min(points[points.length - 1].freq, GRAPHIC_EQ_TOP_HZ));
+  const top = Math.max(points[0]!.freq, Math.min(points[points.length - 1]!.freq, GRAPHIC_EQ_TOP_HZ));
   const logMax = Math.log(top);
   const result: GraphicPoint[] = [];
   for (let i = 0; i < count; i += 1) {
@@ -132,25 +132,25 @@ function clampGain(gain: number): number {
 /** 高斯消元解 n×n 线性方程组（列主元）；奇异时返回 null。 */
 function solveLinear(matrix: number[][], rhs: number[]): number[] | null {
   const n = rhs.length;
-  const a = matrix.map((row, index) => [...row, rhs[index]]);
+  const a = matrix.map((row, index) => [...row, rhs[index]!]);
   for (let col = 0; col < n; col += 1) {
     let pivot = col;
     for (let row = col + 1; row < n; row += 1) {
-      if (Math.abs(a[row][col]) > Math.abs(a[pivot][col])) pivot = row;
+      if (Math.abs(a[row]![col]!) > Math.abs(a[pivot]![col]!)) pivot = row;
     }
-    if (Math.abs(a[pivot][col]) < 1e-12) return null;
-    [a[col], a[pivot]] = [a[pivot], a[col]];
+    if (Math.abs(a[pivot]![col]!) < 1e-12) return null;
+    [a[col]!, a[pivot]!] = [a[pivot]!, a[col]!];
     for (let row = col + 1; row < n; row += 1) {
-      const factor = a[row][col] / a[col][col];
+      const factor = a[row]![col]! / a[col]![col]!;
       if (factor === 0) continue;
-      for (let k = col; k <= n; k += 1) a[row][k] -= factor * a[col][k];
+      for (let k = col; k <= n; k += 1) a[row]![k]! -= factor * a[col]![k]!;
     }
   }
   const x = new Array<number>(n).fill(0);
   for (let row = n - 1; row >= 0; row -= 1) {
-    let sum = a[row][n];
-    for (let k = row + 1; k < n; k += 1) sum -= a[row][k] * x[k];
-    x[row] = sum / a[row][row];
+    let sum = a[row]![n]!;
+    for (let k = row + 1; k < n; k += 1) sum -= a[row]![k]! * x[k]!;
+    x[row] = sum / a[row]![row]!;
   }
   return x.every(Number.isFinite) ? x : null;
 }
@@ -180,12 +180,12 @@ function fitGraphicGains(bands: EqBand[], curve: GraphicPoint[]): void {
   // （几个点相隔一个十倍频程）优先保证给定点上的增益准确。
   const probeWeights: number[] = [];
   for (let i = 0; i < n; i += 1) {
-    probes.push(bands[i].freq);
+    probes.push(bands[i]!.freq);
     probeWeights.push(FIT_CENTER_WEIGHT);
     if (i + 1 < n) {
-      const ratio = bands[i + 1].freq / bands[i].freq;
+      const ratio = bands[i + 1]!.freq / bands[i]!.freq;
       for (let k = 1; k < FIT_PROBES_PER_BAND; k += 1) {
-        probes.push(bands[i].freq * ratio ** (k / FIT_PROBES_PER_BAND));
+        probes.push(bands[i]!.freq * ratio ** (k / FIT_PROBES_PER_BAND));
         probeWeights.push(1);
       }
     }
@@ -202,17 +202,17 @@ function fitGraphicGains(bands: EqBand[], curve: GraphicPoint[]): void {
   const lambda = 1e-3;
   for (let iteration = 0; iteration < 8; iteration += 1) {
     const response = responseAt();
-    const error = targets.map((target, index) => target - response[index]);
+    const error = targets.map((target, index) => target - response[index]!);
 
     // jacobian[i][j] = ∂响应(探测点 i) / ∂增益(频段 j)
     const jacobian: number[][] = Array.from({ length: m }, () => new Array<number>(n).fill(0));
     for (let j = 0; j < n; j += 1) {
-      const original = bands[j].gain;
+      const original = bands[j]!.gain;
       const step = original >= EQ_GAIN_LIMIT - 0.5 ? -0.5 : 0.5;
-      bands[j].gain = original + step;
+      bands[j]!.gain = original + step;
       const bumped = responseAt();
-      bands[j].gain = original;
-      for (let i = 0; i < m; i += 1) jacobian[i][j] = (bumped[i] - response[i]) / step;
+      bands[j]!.gain = original;
+      for (let i = 0; i < m; i += 1) jacobian[i]![j] = (bumped[i]! - response[i]!) / step;
     }
 
     const normal: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
@@ -220,20 +220,20 @@ function fitGraphicGains(bands: EqBand[], curve: GraphicPoint[]): void {
     for (let r = 0; r < n; r += 1) {
       for (let c = r; c < n; c += 1) {
         let sum = 0;
-        for (let i = 0; i < m; i += 1) sum += weights[i] * jacobian[i][r] * jacobian[i][c];
-        normal[r][c] = sum + (r === c ? lambda : 0);
-        normal[c][r] = normal[r][c];
+        for (let i = 0; i < m; i += 1) sum += weights[i]! * jacobian[i]![r]! * jacobian[i]![c]!;
+        normal[r]![c] = sum + (r === c ? lambda : 0);
+        normal[c]![r] = normal[r]![c]!;
       }
       let sum = 0;
-      for (let i = 0; i < m; i += 1) sum += weights[i] * jacobian[i][r] * error[i];
+      for (let i = 0; i < m; i += 1) sum += weights[i]! * jacobian[i]![r]! * error[i]!;
       rhs[r] = sum;
     }
     const delta = solveLinear(normal, rhs);
     if (!delta) break;
     let largest = 0;
     for (let j = 0; j < n; j += 1) {
-      largest = Math.max(largest, Math.abs(delta[j]));
-      bands[j].gain = clampGain(bands[j].gain + delta[j]);
+      largest = Math.max(largest, Math.abs(delta[j]!));
+      bands[j]!.gain = clampGain(bands[j]!.gain + delta[j]!);
     }
     if (largest < 0.01) break;
   }
@@ -249,8 +249,8 @@ function parseGraphicEq(line: string): { bands: EqBand[]; sourcePoints: number }
     .map((entry) => {
       const [freqStr, gainStr] = entry.split(/\s+/);
       return {
-        freq: Number.parseFloat(freqStr),
-        gain: Number.parseFloat(gainStr),
+        freq: Number.parseFloat(freqStr ?? ""),
+        gain: Number.parseFloat(gainStr ?? ""),
       };
     })
     .filter(
@@ -264,7 +264,7 @@ function parseGraphicEq(line: string): { bands: EqBand[]; sourcePoints: number }
   // 同频率的重复点只留第一个（插值与 Q 估算都要求频率严格递增）
   const source: GraphicPoint[] = [];
   for (const point of parsed) {
-    if (source.length === 0 || point.freq > source[source.length - 1].freq) source.push(point);
+    if (source.length === 0 || point.freq > source[source.length - 1]!.freq) source.push(point);
   }
   if (source.length === 0) return { bands: [], sourcePoints: 0 };
 

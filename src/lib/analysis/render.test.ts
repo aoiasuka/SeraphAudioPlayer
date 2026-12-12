@@ -40,7 +40,7 @@ describe("分析画布的像素密度", () => {
     const { canvas, setTransform } = canvasWithContext();
     const size = { w: 301.3, h: 139.7 };
     prepCanvas(canvas, size);
-    const [scaleX, , , scaleY] = setTransform.mock.calls[0];
+    const [scaleX, , , scaleY] = setTransform.mock.calls[0]!;
     expect(scaleX * size.w).toBeCloseTo(canvas.width, 10);
     expect(scaleY * size.h).toBeCloseTo(canvas.height, 10);
   });

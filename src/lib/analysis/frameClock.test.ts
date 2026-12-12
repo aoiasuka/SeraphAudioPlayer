@@ -34,7 +34,7 @@ describe("固定 60 FPS 分析刷新时钟", () => {
     clock.request(draw);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(times.filter((time) => time < 10_000)).toHaveLength(600);
-    const gaps = times.slice(1).map((time, i) => time - times[i]);
+    const gaps = times.slice(1).map((time, i) => time - times[i]!);
     expect(Math.max(...gaps)).toBeLessThanOrEqual(17);
     clock.cancel();
   });

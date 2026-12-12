@@ -46,7 +46,7 @@ export function KaraokeLine({
   return (
     <span className={cn("karaoke-line", className)} data-testid="karaoke-line">
       {words.map((word, index) => {
-        const ratio = progress[index];
+        const ratio = progress[index] ?? 0;
         const percent = `${Math.round(ratio * 100)}%`;
         return (
           <span

@@ -184,7 +184,7 @@ export function createBilibiliActions(
         if (cancelled) {
           get().showNotification("导入已取消");
         } else if (failed.length > 0) {
-          get().showNotification(`导入 B 站音频失败：${failed[0].reason}`, "error");
+          get().showNotification(`导入 B 站音频失败：${failed[0]!.reason}`, "error");
         } else {
           get().showNotification("没有解析到可用的 B 站音频");
         }
@@ -204,8 +204,8 @@ export function createBilibiliActions(
       if (tracks.length === 1 && failed.length === 0 && !cancelled) {
         get().showNotification(
           stats.addedCount > 0
-            ? `已添加 B 站音频: ${tracks[0].title}`
-            : `已更新 B 站音频: ${tracks[0].title}`
+            ? `已添加 B 站音频: ${tracks[0]!.title}`
+            : `已更新 B 站音频: ${tracks[0]!.title}`
         );
       } else {
         const summary = `新增 ${stats.addedCount} 首，更新 ${stats.updatedCount} 首，失败 ${failed.length} 首`;
@@ -266,7 +266,7 @@ export function createBilibiliActions(
       } else {
         get().showNotification(
           failed.length > 0
-            ? `收藏夹导入失败：${failed[0].reason}`
+            ? `收藏夹导入失败：${failed[0]!.reason}`
             : "收藏夹里没有可导入的音频"
         );
       }

@@ -14,7 +14,7 @@ export function trackIndexById(playlist: readonly Track[]): Map<string, number> 
     index = new Map();
     for (let i = 0; i < playlist.length; i += 1) {
       // 与 find 语义一致：重复 id 取第一个
-      if (!index.has(playlist[i].id)) index.set(playlist[i].id, i);
+      if (!index.has(playlist[i]!.id)) index.set(playlist[i]!.id, i);
     }
     indexCache.set(playlist, index);
   }

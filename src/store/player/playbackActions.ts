@@ -1,3 +1,5 @@
+import { resolveNextIndex, resetNextIndexCache, tickBrowserPlayback } from "./browserPlayback";
+export { resetNextIndexCache } from "./browserPlayback";
 import { sendCommand, sendCommandAsync } from "./commands";
 import { ensurePlayableTrack, bilibiliImportErrorMessage } from "./bilibiliActions";
 import { sendPlayCommand } from "./outputActions";
@@ -7,7 +9,6 @@ import type { PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 import { isTauriRuntime, normalizeIpcError } from "@/lib/tauri";
 import { trackById } from "@/lib/trackIndex";
 import { volumeToGain } from "@/lib/volume";
-import type { Track } from "@/types/track";
 
 // 审2-R2：代际计数迁至 ./playEpoch（避免与 outputActions 循环导入），此处重新导出保持既有导入兼容
 export { bumpPlayEpoch, currentPlayEpoch } from "./playEpoch";
@@ -24,85 +25,6 @@ export const seekGuard = { until: 0, target: 0 };
 
 export function withRecentTrack(ids: string[], trackId: string) {
   return [trackId, ...ids.filter((id) => id !== trackId)].slice(0, 12);
-}
-
-function nextSequentialTrackIndex(playlist: Track[], currentTrackIndex: number) {
-  if (playlist.length === 0) return -1;
-  return (currentTrackIndex + 1) % playlist.length;
-}
-
-function nextShuffleTrackIndex(
-  playlist: Track[],
-  currentTrackIndex: number,
-  recentTrackIds: string[]
-) {
-  if (playlist.length === 0) return -1;
-  if (playlist.length === 1) return 0;
-
-  const candidates = playlist
-    .map((_, index) => index)
-    .filter((index) => index !== currentTrackIndex);
-  const freshCandidates = candidates.filter(
-    (index) => !recentTrackIds.includes(playlist[index].id)
-  );
-  const pool = freshCandidates.length > 0 ? freshCandidates : candidates;
-  return pool[Math.floor(Math.random() * pool.length)];
-}
-
-function nextTrackIndex(
-  playlist: Track[],
-  currentTrackIndex: number,
-  shuffleMode: boolean,
-  recentTrackIds: string[]
-) {
-  return shuffleMode
-    ? nextShuffleTrackIndex(playlist, currentTrackIndex, recentTrackIds)
-    : nextSequentialTrackIndex(playlist, currentTrackIndex);
-}
-
-let nextIndexCache: { key: string; index: number } | null = null;
-
-function nextIndexCacheKey(
-  playlist: Track[],
-  currentTrackIndex: number,
-  shuffleMode: boolean,
-  recentTrackIds: string[]
-) {
-  return [
-    playlist.length,
-    currentTrackIndex,
-    playlist[currentTrackIndex]?.id ?? "",
-    shuffleMode ? "s" : "o",
-    recentTrackIds.join(","),
-  ].join("|");
-}
-
-function resolveNextIndex(
-  playlist: Track[],
-  currentTrackIndex: number,
-  shuffleMode: boolean,
-  recentTrackIds: string[]
-) {
-  if (playlist.length === 0) return -1;
-  const key = nextIndexCacheKey(
-    playlist,
-    currentTrackIndex,
-    shuffleMode,
-    recentTrackIds
-  );
-  if (nextIndexCache && nextIndexCache.key === key) return nextIndexCache.index;
-  const index = nextTrackIndex(
-    playlist,
-    currentTrackIndex,
-    shuffleMode,
-    recentTrackIds
-  );
-  nextIndexCache = { key, index };
-  return index;
-}
-
-export function resetNextIndexCache() {
-  nextIndexCache = null;
 }
 
 export function playbackErrorMessage(err: unknown) {
@@ -397,19 +319,7 @@ export function createPlaybackActions(
     set({ currentTime: seconds });
   },
 
-  tick: () => {
-    const { isPlaying, currentTime, loopMode } = get();
-    if (!isPlaying) return;
-    const track = get().currentTrack();
-    if (!track) return;
-    const next = currentTime + 1;
-    if (next >= track.duration) {
-      if (loopMode) set({ currentTime: 0 });
-      else get().nextTrack();
-      return;
-    }
-    set({ currentTime: next });
-  },
+  tick: () => tickBrowserPlayback(set, get),
 
   setVolume: (v) => {
     const volume = clampVolume(v);

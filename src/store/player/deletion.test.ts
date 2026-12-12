@@ -62,7 +62,7 @@ describe("批量删除状态同步", () => {
     });
     const result = await usePlayerStore.getState().deleteTracks(["a", "b", "a", "missing"]);
     expect(invokeMock).toHaveBeenCalledExactlyOnceWith("delete_tracks", { trackIds: ["a", "b"] });
-    expect(result.failures[0].id).toBe("b");
+    expect(result.failures[0]!.id).toBe("b");
     const state = usePlayerStore.getState();
     expect(state.playlist.map((track) => track.id)).toEqual(["b", "c"]);
     expect(state.currentTrack()?.id).toBe("c");
@@ -70,7 +70,7 @@ describe("批量删除状态同步", () => {
     expect(state.isPlaying).toBe(true);
     expect(state.liked).toEqual({ b: true });
     expect(state.recentTrackIds).toEqual(["b"]);
-    expect(state.userPlaylists[0].trackIds).toEqual(["b", "c"]);
+    expect(state.userPlaylists[0]!.trackIds).toEqual(["b", "c"]);
     expect(state.notification?.text).toContain("1 首未删除");
   });
 
@@ -95,7 +95,7 @@ describe("批量删除状态同步", () => {
     expect(state.isPlaying).toBe(false);
     expect(state.liked).toEqual({});
     expect(state.recentTrackIds).toEqual([]);
-    expect(state.userPlaylists[0].trackIds).toEqual([]);
+    expect(state.userPlaylists[0]!.trackIds).toEqual([]);
   });
 
   it("停止失败时不执行删除，返回可重试的失败原因", async () => {
@@ -105,7 +105,7 @@ describe("批量删除状态同步", () => {
     expect(invokeMock).toHaveBeenCalledExactlyOnceWith("stop");
     expect(result.deletedIds).toEqual([]);
     expect(result.failures.map((failure) => failure.id)).toEqual(["a", "b"]);
-    expect(result.failures[0].message).toContain("无法释放音频文件");
+    expect(result.failures[0]!.message).toContain("无法释放音频文件");
     expect(usePlayerStore.getState().playlist).toEqual(tracks);
     expect(usePlayerStore.getState().liked).toEqual({ a: true, b: true });
   });
@@ -115,7 +115,7 @@ describe("批量删除状态同步", () => {
     invokeMock.mockResolvedValue(undefined);
     const result = await usePlayerStore.getState().deleteTracks(["a"]);
     expect(result.deletedIds).toEqual([]);
-    expect(result.failures[0].message).toContain("未收到有效的删除结果");
+    expect(result.failures[0]!.message).toContain("未收到有效的删除结果");
     expect(usePlayerStore.getState().playlist).toEqual(tracks);
   });
 

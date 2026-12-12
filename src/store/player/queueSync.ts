@@ -106,7 +106,7 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
     const sameContent = lastContent && queue.length === lastContent.playlist.length &&
       queue.every((track, index) => {
         const previous = lastContent!.playlist[index];
-        return track === previous || (track.id === previous.id && track.path === previous.path &&
+        return track === previous || (previous !== undefined && track.id === previous.id && track.path === previous.path &&
           track.title === previous.title && track.artist === previous.artist && track.album === previous.album &&
           track.cover === previous.cover && track.duration === previous.duration);
       });

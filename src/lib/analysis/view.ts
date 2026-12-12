@@ -107,9 +107,9 @@ function advanceBallistics(view: AnalysisView, dt: number) {
   const kSpecUp = smoothingFactor(dt, SPECTRUM_ATTACK_TAU_SEC);
   const kSpecDown = smoothingFactor(dt, SPECTRUM_RELEASE_TAU_SEC);
   for (let i = 0; i < view.spectrumDb.length; i += 1) {
-    const target = view.targetSpectrumDb[i];
-    const k = target > view.spectrumDb[i] ? kSpecUp : kSpecDown;
-    view.spectrumDb[i] += (target - view.spectrumDb[i]) * k;
+    const target = view.targetSpectrumDb[i]!;
+    const k = target > view.spectrumDb[i]! ? kSpecUp : kSpecDown;
+    view.spectrumDb[i]! += (target - view.spectrumDb[i]!) * k;
   }
 
   const kVu = smoothingFactor(dt, VU_TAU_SEC);
@@ -162,7 +162,7 @@ export function applyAnalysisFrame(
   // 频谱目标：norm(0..1, -72 地板) → dB
   const bins = frame.spectrum;
   for (let i = 0; i < view.targetSpectrumDb.length; i += 1) {
-    const norm = clamp(bins.length > i ? bins[i] : 0, 0, 1);
+    const norm = clamp(bins[i] ?? 0, 0, 1);
     view.targetSpectrumDb[i] = SPECTRUM_DB_FLOOR + norm * -SPECTRUM_DB_FLOOR;
   }
 
@@ -227,8 +227,8 @@ export function applyAnalysisFrame(
       view.wave.r = new Float32Array(points);
     }
     for (let i = 0; i < points; i += 1) {
-      view.wave.l[i] = waveform[i * 2] / WAVE_I16_SCALE;
-      view.wave.r[i] = waveform[i * 2 + 1] / WAVE_I16_SCALE;
+      view.wave.l[i] = waveform[i * 2]! / WAVE_I16_SCALE;
+      view.wave.r[i] = waveform[i * 2 + 1]! / WAVE_I16_SCALE;
     }
     view.wave.points = points;
     view.wave.windowSec =
@@ -268,7 +268,7 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
       // 暂停后瞬时柱与峰值线一起有限时长收尾，避免峰值线被缓慢衰减的柱子托住。
       view.spectrumDb[i] = Math.max(
         SPECTRUM_DB_FLOOR,
-        view.spectrumDb[i] - dt * SPECTRUM_STALE_FALL_DB_PER_SEC
+        view.spectrumDb[i]! - dt * SPECTRUM_STALE_FALL_DB_PER_SEC
       );
       view.targetSpectrumDb[i] = SPECTRUM_DB_FLOOR;
     }
@@ -291,8 +291,8 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
       const shrunk = new Float32Array(view.stereo.pts.length);
       let maxAbs = 0;
       for (let i = 0; i < shrunk.length; i += 1) {
-        shrunk[i] = view.stereo.pts[i] * kPts;
-        const abs = Math.abs(shrunk[i]);
+        shrunk[i] = view.stereo.pts[i]! * kPts;
+        const abs = Math.abs(shrunk[i]!);
         if (abs > maxAbs) maxAbs = abs;
       }
       if (maxAbs < 0.004) {
@@ -305,8 +305,8 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
     // 示波器迹线淡出归零
     const kWave = 1 - Math.min(1, dt * 2);
     for (let i = 0; i < view.wave.points; i += 1) {
-      view.wave.l[i] *= kWave;
-      view.wave.r[i] *= kWave;
+      view.wave.l[i]! *= kWave;
+      view.wave.r[i]! *= kWave;
     }
   }
 
@@ -316,8 +316,8 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
   for (let i = 0; i < view.peakHoldDb.length; i += 1) {
     view.peakHoldDb[i] = Math.max(
       SPECTRUM_DB_FLOOR,
-      view.spectrumDb[i],
-      view.peakHoldDb[i] - dt * spectrumPeakFall
+      view.spectrumDb[i]!,
+      view.peakHoldDb[i]! - dt * spectrumPeakFall
     );
   }
 
@@ -334,7 +334,7 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
       : now;
     for (let row = 0; row < rows; row += 1) {
       view.historyHead = (view.historyHead + 1) % HISTORY_ROWS;
-      view.history[view.historyHead].set(view.spectrumDb);
+      view.history[view.historyHead]!.set(view.spectrumDb);
     }
     view.historyVersion += 1;
   }

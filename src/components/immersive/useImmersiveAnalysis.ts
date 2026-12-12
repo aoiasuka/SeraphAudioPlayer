@@ -103,7 +103,7 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
       }
       const frequency = binFreq(bin, ANALYSIS_BIN_COUNT);
       const label = frequency >= 1000 ? `${(frequency / 1000).toFixed(2)} kHz` : `${Math.round(frequency)} Hz`;
-      const db = view.spectrumDb[bin];
+      const db = view.spectrumDb[bin] ?? SPECTRUM_DB_FLOOR;
       setText(frequencyRef.current, `${label} / ${view.hasData ? db <= SPECTRUM_DB_FLOOR + 0.1 ? `≤ ${SPECTRUM_DB_FLOOR}` : db.toFixed(1) : "—"} dBFS`);
     };
 
@@ -176,7 +176,7 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
           trail.push({ points: latestSource, capturedAtMs: time });
           if (trail.length > MAX_TRAIL_SAMPLES) trail.shift();
         }
-        while (trail.length > 0 && time - trail[0].capturedAtMs > TRAIL_EXPIRE_MS) {
+        while (trail.length > 0 && time - trail[0]!.capturedAtMs > TRAIL_EXPIRE_MS) {
           trail.shift();
         }
       }

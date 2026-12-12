@@ -65,13 +65,13 @@ describe("eq store", () => {
   it("改动频段增益后 activePresetId 置 null（进入自定义）", () => {
     useEqStore.getState().setBandGain(0, 6);
     const state = useEqStore.getState();
-    expect(state.bands[0].gain).toBe(6);
+    expect(state.bands[0]!.gain).toBe(6);
     expect(state.activePresetId).toBe(null);
   });
 
   it("增益超范围被钳制到 ±24dB", () => {
     useEqStore.getState().setBandGain(0, 999);
-    expect(useEqStore.getState().bands[0].gain).toBe(24);
+    expect(useEqStore.getState().bands[0]!.gain).toBe(24);
     useEqStore.getState().setPreamp(-999);
     expect(useEqStore.getState().preamp).toBe(-24);
   });
@@ -98,13 +98,13 @@ describe("eq store", () => {
     useEqStore.getState().saveUserPreset("我的预设");
     const presets = useEqStore.getState().userPresets;
     expect(presets).toHaveLength(1);
-    expect(presets[0].name).toBe("我的预设");
-    expect(presets[0].bands[2].gain).toBe(4);
+    expect(presets[0]!.name).toBe("我的预设");
+    expect(presets[0]!.bands[2]!.gain).toBe(4);
   });
 
   it("deleteUserPreset 移除用户预设", () => {
     useEqStore.getState().saveUserPreset("临时");
-    const id = useEqStore.getState().userPresets[0].id;
+    const id = useEqStore.getState().userPresets[0]!.id;
     useEqStore.getState().deleteUserPreset(id);
     expect(useEqStore.getState().userPresets).toHaveLength(0);
   });

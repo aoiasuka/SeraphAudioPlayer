@@ -222,13 +222,13 @@ describe("player store lyrics pinning", () => {
     invokeMock.mockResolvedValueOnce(pinnedDoc);
     expect(await usePlayerStore.getState().setCurrentTrackLyricsPinned(true)).toBe(true);
     expect(invokeMock).toHaveBeenCalledWith("set_track_lyrics_pinned", { trackId: "t", pinned: true });
-    expect(usePlayerStore.getState().playlist[0].lyrics.source.pinned).toBe(true);
-    expect(usePlayerStore.getState().playlist[0].lyricsLoaded).toBe(true);
+    expect(usePlayerStore.getState().playlist[0]!.lyrics.source.pinned).toBe(true);
+    expect(usePlayerStore.getState().playlist[0]!.lyricsLoaded).toBe(true);
     expect(usePlayerStore.getState().notification?.text).toContain("已固定");
 
     invokeMock.mockRejectedValueOnce(new Error("track has no lyrics"));
     expect(await usePlayerStore.getState().setCurrentTrackLyricsPinned(false)).toBe(false);
-    expect(usePlayerStore.getState().playlist[0].lyrics.source.pinned).toBe(true);
+    expect(usePlayerStore.getState().playlist[0]!.lyrics.source.pinned).toBe(true);
     expect(usePlayerStore.getState().notification?.text).toContain("修改歌词固定状态失败");
     // 后面的启动断言依赖空曲库
     usePlayerStore.setState({ playlist: [], currentTrackIndex: 0, notification: null });
@@ -268,7 +268,7 @@ describe("player store lyrics error messages", () => {
     await usePlayerStore
       .getState()
       .importLyricsForCurrentTrack(new File(["[00:01.00]第一行"], "a.lrc"));
-    const [command, args] = invokeMock.mock.calls[0];
+    const [command, args] = invokeMock.mock.calls[0]!;
     expect(command).toBe("save_track_lyrics");
     expect(args).toMatchObject({
       lyricsBase64: Buffer.from("[00:01.00]第一行", "utf8").toString("base64"),
@@ -473,7 +473,7 @@ describe("player store startup and persistence", () => {
       lookupKeys: ["ncm-lyrics/65923804"],
     });
     expect(await usePlayerStore.getState().findLocalLyricsForTrack(track)).toBe(true);
-    const updated = usePlayerStore.getState().playlist[0];
+    const updated = usePlayerStore.getState().playlist[0]!;
     expect(updated.lyrics).toEqual(found);
     expect(updated.lyricsLoaded).toBe(true);
     expect(updated.lyrics.source.lookupKeys).toEqual(["ncm-lyrics/65923804"]);
@@ -594,8 +594,8 @@ describe("player store user playlists (v0.4.3)", () => {
     const playlists = usePlayerStore.getState().userPlaylists;
     expect(id).toBeTruthy();
     expect(playlists).toHaveLength(1);
-    expect(playlists[0].id).toBe(id);
-    expect(playlists[0].name).toBe("新建测试");
+    expect(playlists[0]!.id).toBe(id);
+    expect(playlists[0]!.name).toBe("新建测试");
   });
 
   it("rejects blank playlist names and returns null", () => {
@@ -609,14 +609,14 @@ describe("player store user playlists (v0.4.3)", () => {
     const id = usePlayerStore.getState().createUserPlaylist("旧名字");
     usePlayerStore.getState().renameUserPlaylist(id!, "  新名字  ");
 
-    expect(usePlayerStore.getState().userPlaylists[0].name).toBe("新名字");
+    expect(usePlayerStore.getState().userPlaylists[0]!.name).toBe("新名字");
   });
 
   it("keeps the old name when renaming to blank", () => {
     const id = usePlayerStore.getState().createUserPlaylist("保持原名");
     usePlayerStore.getState().renameUserPlaylist(id!, "   ");
 
-    expect(usePlayerStore.getState().userPlaylists[0].name).toBe("保持原名");
+    expect(usePlayerStore.getState().userPlaylists[0]!.name).toBe("保持原名");
   });
 });
 
@@ -659,7 +659,7 @@ describe("player store track deletion", () => {
     expect(state.currentTime).toBe(0);
     expect(state.recentTrackIds).toEqual(["track-a"]);
     expect(state.liked).toEqual({ "track-a": true });
-    expect(state.userPlaylists[0].trackIds).toEqual(["track-a", "track-c"]);
+    expect(state.userPlaylists[0]!.trackIds).toEqual(["track-a", "track-c"]);
     expect(state.notification?.text).toContain("已从曲库移除：Beta");
   });
 
@@ -922,10 +922,10 @@ describe("player store reload streaming track (v0.4.4)", () => {
     const state = usePlayerStore.getState();
     // 原位替换：id 不变，收藏与歌单归属保留，内容已更新为无损
     expect(state.playlist).toHaveLength(1);
-    expect(state.playlist[0].id).toBe("bilibili-BV1xx411c7mD");
-    expect(state.playlist[0].format).toBe("FLAC");
-    expect(state.liked["bilibili-BV1xx411c7mD"]).toBe(true);
-    expect(state.userPlaylists[0].trackIds).toEqual(["bilibili-BV1xx411c7mD"]);
+    expect(state.playlist[0]!.id).toBe("bilibili-BV1xx411c7mD");
+    expect(state.playlist[0]!.format).toBe("FLAC");
+    expect(state.liked["bilibili-BV1xx411c7mD"]!).toBe(true);
+    expect(state.userPlaylists[0]!.trackIds).toEqual(["bilibili-BV1xx411c7mD"]);
   });
 
   it("defaults every quality option to false when none are passed", async () => {
@@ -962,7 +962,7 @@ describe("player store reload streaming track (v0.4.4)", () => {
 
     expect(ok).toBe(false);
     const state = usePlayerStore.getState();
-    expect(state.playlist[0].format).toBe("M4A");
+    expect(state.playlist[0]!.format).toBe("M4A");
     expect(state.notification?.text ?? "").toContain("B 站");
   });
 });

@@ -67,10 +67,10 @@ it.each([
     if (cmd === command) throw "boom";
     return undefined;
   });
-  const before = usePlayerStore.getState()[key];
-  usePlayerStore.getState()[action](next);
+  const before = usePlayerStore.getState()[key]!;
+  usePlayerStore.getState()[action]!(next);
   await flush();
-  expect(usePlayerStore.getState()[key]).toBe(before);
+  expect(usePlayerStore.getState()[key]!).toBe(before);
   expect(usePlayerStore.getState().notification?.text).toContain("失败");
 });
 
@@ -107,13 +107,13 @@ it.each([
 ] as const)("%s 的 A→B→A 迟到失败不能回滚最后意图", async (action, key, next) => {
   const first = deferred();
   invokeMock.mockImplementationOnce(() => first.promise);
-  usePlayerStore.getState()[action](next);
-  usePlayerStore.getState()[action](!next);
-  usePlayerStore.getState()[action](next);
+  usePlayerStore.getState()[action]!(next);
+  usePlayerStore.getState()[action]!(!next);
+  usePlayerStore.getState()[action]!(next);
   await flush();
   first.reject("旧请求失败");
   await flush();
-  expect(usePlayerStore.getState()[key]).toBe(next);
+  expect(usePlayerStore.getState()[key]!).toBe(next);
   expect(usePlayerStore.getState().notification?.text).not.toContain("失败");
 });
 
@@ -132,21 +132,21 @@ it("设备 A→B→A→B 时迟到失败不能回滚最新 B", async () => {
 it.each(["toggleShuffle", "toggleLoop"] as const)("%s 的迟到失败不得回滚再次选中的模式", async (action) => {
   const first = deferred();
   invokeMock.mockImplementationOnce(() => first.promise);
-  usePlayerStore.getState()[action]();
-  usePlayerStore.getState()[action]();
-  usePlayerStore.getState()[action]();
+  usePlayerStore.getState()[action]!();
+  usePlayerStore.getState()[action]!();
+  usePlayerStore.getState()[action]!();
   await flush();
   first.reject("旧模式失败");
   await flush();
-  expect(usePlayerStore.getState()[action === "toggleShuffle" ? "shuffleMode" : "loopMode"]).toBe(true);
+  expect(usePlayerStore.getState()[action === "toggleShuffle" ? "shuffleMode" : "loopMode"]!).toBe(true);
 });
 
 it.each(["setTaskbarButtonsEnabled", "setTaskbarProgressEnabled"] as const)("%s 与另一字段交叉更新时串行发送，失败后用修正快照继续", async (action) => {
   const first = deferred();
   invokeMock.mockImplementationOnce(() => first.promise);
-  usePlayerStore.getState()[action](false);
+  usePlayerStore.getState()[action]!(false);
   const other = action === "setTaskbarButtonsEnabled" ? "setTaskbarProgressEnabled" : "setTaskbarButtonsEnabled";
-  usePlayerStore.getState()[other](false);
+  usePlayerStore.getState()[other]!(false);
   expect(invokeMock).toHaveBeenCalledTimes(1);
   first.reject("首项失败");
   await flush();
@@ -207,20 +207,20 @@ it.each([
   ["setTaskbarProgressEnabled", "taskbarProgressEnabled"],
 ] as const)("%s 连续双失败保留初始确认值，旧成功新失败保留旧成功值", async (action, key) => {
   for (const firstSucceeds of [false, true]) {
-    const before = usePlayerStore.getState()[key];
+    const before = usePlayerStore.getState()[key]!;
     const first = deferred();
     const second = deferred();
     invokeMock.mockClear();
     invokeMock.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
-    usePlayerStore.getState()[action](!before);
-    usePlayerStore.getState()[action](before);
+    usePlayerStore.getState()[action]!(!before);
+    usePlayerStore.getState()[action]!(before);
     expect.soft(invokeMock).toHaveBeenCalledTimes(1);
     if (firstSucceeds) first.resolve(); else first.reject("第一项失败");
     await flush();
-    expect(usePlayerStore.getState()[key]).toBe(before);
+    expect(usePlayerStore.getState()[key]!).toBe(before);
     second.reject("第二项失败");
     await flush();
-    expect.soft(usePlayerStore.getState()[key]).toBe(firstSucceeds ? !before : before);
+    expect.soft(usePlayerStore.getState()[key]!).toBe(firstSucceeds ? !before : before);
   }
 });
 

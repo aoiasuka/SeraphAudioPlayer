@@ -63,7 +63,7 @@ export function createAnalysisSimulator(seed = 20260718): AnalysisSimulator {
       const snare = beat === 1 || beat === 3 ? Math.exp(-10 * bp) : 0;
       const hat = Math.exp(-15 * ((beatF * 2) % 1)) * (Math.floor(beatF * 2) % 2 ? 0.5 : 0.9);
       const roots = [55, 55, 73.42, 61.74];
-      const root = roots[bar % 4];
+      const root = roots[bar % 4]!;
       const bassAmp = clamp(0.55 + 0.3 * Math.sin(t * 0.9) + 0.15 * kick, 0.1, 1);
       const melF = 740 * Math.pow(2, 0.8 * Math.sin(t * 0.21) + 0.3 * Math.sin(t * 0.047));
       const melAmp = clamp(0.45 + 0.4 * Math.sin(t * 0.31 + 1), 0.05, 1);
@@ -81,7 +81,7 @@ export function createAnalysisSimulator(seed = 20260718): AnalysisSimulator {
 
       const spectrum: number[] = new Array(ANALYSIS_BIN_COUNT);
       for (let i = 0; i < ANALYSIS_BIN_COUNT; i += 1) {
-        const lf = BIN_LOGF[i];
+        const lf = BIN_LOGF[i]!;
         const base = -39 - 15.5 * (lf - 1.3) + 9 * gauss(lf, 1.78, 0.34);
         let p = Math.pow(10, base / 10);
         p += (gauss(lf, 1.716, 0.14) + 0.25 * gauss(lf, 3.55, 0.4)) * Math.pow(10, kickDb / 10);
@@ -94,11 +94,11 @@ export function createAnalysisSimulator(seed = 20260718): AnalysisSimulator {
         p += gauss(lf, 3.93, 0.26) * Math.pow(10, hatDb / 10);
         p += gauss(lf, 2.72, 0.45) * Math.pow(10, padDb / 10);
         p += (gauss(lf, lMel, 0.09) + 0.4 * gauss(lf, lMel + 0.301, 0.1)) * Math.pow(10, melDb / 10);
-        jitter[i] = jitter[i] * 0.9 + (rng() - 0.5) * 1.7;
-        const target = clamp(10 * Math.log10(p) + jitter[i], SPECTRUM_DB_FLOOR, 0);
-        const k = target > spectrumDb[i] ? Math.min(1, dt * 24) : Math.min(1, dt * 7);
-        spectrumDb[i] += (target - spectrumDb[i]) * k;
-        spectrum[i] = clamp((spectrumDb[i] - SPECTRUM_DB_FLOOR) / -SPECTRUM_DB_FLOOR, 0, 1);
+        jitter[i] = jitter[i]! * 0.9 + (rng() - 0.5) * 1.7;
+        const target = clamp(10 * Math.log10(p) + jitter[i]!, SPECTRUM_DB_FLOOR, 0);
+        const k = target > spectrumDb[i]! ? Math.min(1, dt * 24) : Math.min(1, dt * 7);
+        spectrumDb[i]! += (target - spectrumDb[i]!) * k;
+        spectrum[i] = clamp((spectrumDb[i]! - SPECTRUM_DB_FLOOR) / -SPECTRUM_DB_FLOOR, 0, 1);
       }
 
       // 电平（线性幅度，前端弹道学再加工）

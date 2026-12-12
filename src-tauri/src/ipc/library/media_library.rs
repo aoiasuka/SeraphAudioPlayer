@@ -300,17 +300,37 @@ pub(crate) fn merge_cached_tracks(
     imported: &[ImportedTrack],
 ) -> Vec<ImportedTrack> {
     let mut index_by_key = HashMap::with_capacity(cached.len());
+    let mut index_by_fingerprint = HashMap::with_capacity(cached.len());
     for (index, track) in cached.iter().enumerate() {
         index_by_key.insert(import_track_key(track), index);
+        if track.id.starts_with("local-") {
+            if let Some(fingerprint) = &track.content_fingerprint {
+                index_by_fingerprint.insert(fingerprint.clone(), index);
+            }
+        }
     }
 
     for track in imported {
         let key = import_track_key(track);
-        if let Some(index) = index_by_key.get(&key).copied() {
+        let matching_content = track
+            .content_fingerprint
+            .as_ref()
+            .and_then(|fingerprint| index_by_fingerprint.get(fingerprint).copied());
+        if let Some(index) = index_by_key.get(&key).copied().or(matching_content) {
+            index_by_key.remove(&import_track_key(&cached[index]));
+            if let Some(old) = &cached[index].content_fingerprint {
+                index_by_fingerprint.remove(old);
+            }
             cached[index] = merge_imported_track(&cached[index], track);
+            index_by_key.insert(key.clone(), index);
         } else {
-            index_by_key.insert(key, cached.len());
+            index_by_key.insert(key.clone(), cached.len());
             cached.push(track.clone());
+        }
+        if track.id.starts_with("local-") {
+            if let Some(fingerprint) = &track.content_fingerprint {
+                index_by_fingerprint.insert(fingerprint.clone(), index_by_key[&key]);
+            }
         }
     }
 
@@ -353,6 +373,13 @@ pub(crate) fn merge_imported_track(
     imported: &ImportedTrack,
 ) -> ImportedTrack {
     let mut merged = imported.clone();
+    // 内容/路径匹配的重导入保留 ID，使收藏、歌单和播放历史继续引用同一曲目。
+    if cached.id.starts_with("local-") && imported.id.starts_with("local-") {
+        merged.id = cached.id.clone();
+    }
+    if merged.content_fingerprint.is_none() {
+        merged.content_fingerprint = cached.content_fingerprint.clone();
+    }
     // 重新导入是自动流程：本次扫出的 sidecar / 内嵌歌词不得覆盖用户固定的选择；
     // 本次没扫到歌词时也保留已缓存的一份。
     if !lyrics_replaceable_by_auto(&cached.lyrics) || merged.lyrics.is_empty() {
@@ -694,6 +721,7 @@ pub(crate) fn local_track_hash(path: &str) -> u64 {
 }
 
 /// 本地曲目的 ID：`local-` 加 16 位十六进制的 [`local_track_hash`]。
+#[cfg(test)]
 pub(crate) fn local_track_id(path: &str) -> String {
     format!("local-{:016x}", local_track_hash(path))
 }
@@ -708,6 +736,7 @@ fn track_from_path_with_lyrics(
     let metadata = fs::metadata(path)
         .map_err(|err| format!("failed to read file metadata {}: {err}", path.display()))?;
     let path_string = path.to_string_lossy().to_string();
+    let fingerprint = content_fingerprint(path)?;
     let hash = local_track_hash(&path_string);
     // L-2: 一次性探测 magic（带最多 64 字节读取），后续 format/is_dsd 沿用结果。
     let magic_format = audio_format_from_magic(path);
@@ -751,7 +780,23 @@ fn track_from_path_with_lyrics(
         .unwrap_or_default();
 
     Ok(ImportedTrack {
-        id: local_track_id(&path_string),
+        id: format!("local-{fingerprint}"),
+        content_fingerprint: Some(fingerprint),
+        audio_spec: Some(AudioSpec {
+            bit_depth: audio_metadata
+                .bit_depth
+                .filter(|&value| value > 0)
+                .map(u16::from),
+            sample_rate: audio_metadata.sample_rate.filter(|&value| value > 0),
+            bitrate_bps: audio_metadata
+                .bitrate
+                .and_then(|value| value.checked_mul(1000)),
+            channels: audio_metadata
+                .channels
+                .filter(|&value| value > 0)
+                .map(u16::from),
+            size_bytes: metadata.len(),
+        }),
         title,
         artist,
         album,

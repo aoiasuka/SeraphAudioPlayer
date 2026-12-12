@@ -1,3 +1,4 @@
+import { useBrowserPlaybackClock } from "./useBrowserPlaybackClock";
 import { useCallback, useEffect } from "react";
 import { invoke, isTauriRuntime, listen } from "@/lib/tauri";
 import { emptyLyricDocument } from "@/lib/lyrics/document";
@@ -210,12 +211,7 @@ export function usePlayback() {
 
   usePlayerEvents(handleBackendEvent);
 
-  useEffect(() => {
-    if (isTauriRuntime()) return;
-    if (!isPlaying) return;
-    const id = window.setInterval(() => tick(), 1000);
-    return () => window.clearInterval(id);
-  }, [isPlaying, tick]);
+  useBrowserPlaybackClock(isPlaying, tick);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;

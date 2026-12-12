@@ -375,7 +375,7 @@ fn stream_info_from_codec(params: &symphonia::core::codecs::CodecParameters) -> 
 
     StreamInfo {
         sample_rate: SampleRate(sample_rate),
-        bit_depth: BitDepth(params.bits_per_sample.unwrap_or(16).min(u16::MAX as u32) as u16),
+        bit_depth: BitDepth(params.bits_per_sample.unwrap_or(0).min(u16::MAX as u32) as u16),
         channels: Channels(
             params
                 .channels

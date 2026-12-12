@@ -351,7 +351,7 @@ export function drawLevelsMeter(
       rows.push({ label: `${tag}·PEAK`, kind: "peak", ch, groupEnd: false });
     if (options.showRms)
       rows.push({ label: `${tag}·RMS`, kind: "rms", ch, groupEnd: false });
-    if (rows.length > 0) rows[rows.length - 1].groupEnd = true;
+    if (rows.length > 0) rows[rows.length - 1]!.groupEnd = true;
   }
 
   const labelW = 52;
@@ -718,8 +718,8 @@ function drawSoundFieldPoints(
       const pairIndex = stride === 1 ? sampleIdx : Math.floor(sampleIdx * stride);
       const k = pairIndex * 2;
       if (k + 1 >= pts.length) break;
-      const left = pts[k];
-      const right = pts[k + 1];
+      const left = pts[k]!;
+      const right = pts[k + 1]!;
       const gx = (right - left) / Math.SQRT2;
       const gy = (left + right) / Math.SQRT2;
       const r = Math.min(1, Math.hypot(gx, gy) / 1.35);
@@ -750,8 +750,8 @@ function drawSoundFieldPoints(
       const pairIndex = stride === 1 ? sampleIdx : Math.floor(sampleIdx * stride);
       const k = pairIndex * 2;
       if (k + 1 >= pts.length) break;
-      const left = pts[k];
-      const right = pts[k + 1];
+      const left = pts[k]!;
+      const right = pts[k + 1]!;
       const gx = ((right - left) / Math.SQRT2 / 1.35) * size;
       const gy = ((left + right) / Math.SQRT2 / 1.35) * size;
       if (Math.abs(gx) + Math.abs(gy) > maxDiamond) continue;
@@ -819,7 +819,7 @@ export function drawSoundField(
   let start = Math.max(0, trail.length - maxTrailFrames);
   if (nowMs !== undefined && options.trailMs !== undefined) {
     while (start < trail.length) {
-      const entry = trail[start];
+      const entry = trail[start]!;
       if (entry instanceof Float32Array || nowMs - entry.capturedAtMs <= options.trailMs) break;
       start++;
     }
@@ -827,7 +827,7 @@ export function drawSoundField(
   const lastEntry = trail[trail.length - 1];
   if (cache && trail.length > start && nowMs !== undefined && !(lastEntry instanceof Float32Array)) {
     const timedSlice = trail.slice(start) as ScatterTrailSample[];
-    const latest = timedSlice[timedSlice.length - 1];
+    const latest = timedSlice[timedSlice.length - 1]!;
     const history = timedSlice.slice(0, -1);
     const getSlot = (sample: ScatterTrailSample, index: number) => {
       const highlightPeakEdge = index === timedSlice.length - 1;
@@ -863,7 +863,7 @@ export function drawSoundField(
           dynScaleY,
           maxPoints,
           histStyleKey,
-          TRAIL_ALPHA[0],
+          TRAIL_ALPHA[0]!,
           PAGE_TRAIL_DECAY_BASE,
           PAGE_TRAIL_INTERVAL_MS,
           PAGE_TRAIL_MIN_ALPHA,
@@ -875,7 +875,7 @@ export function drawSoundField(
         }
       }
       if (latest.points.length) {
-        const latestAlpha = TRAIL_ALPHA[0] * decayFactor;
+        const latestAlpha = TRAIL_ALPHA[0]! * decayFactor;
         if (latestAlpha >= PAGE_TRAIL_MIN_ALPHA) {
           const latestCanvas = getSlot(latest, timedSlice.length - 1);
           if (latestCanvas) {
@@ -889,7 +889,7 @@ export function drawSoundField(
   } else {
     ctx.save();
     for (let g = start; g < trail.length; g += 1) {
-      const entry = trail[g];
+      const entry = trail[g]!;
       const isSample = !(entry instanceof Float32Array);
       const pts = isSample ? entry.points : entry;
       if (!pts.length) continue;
@@ -898,7 +898,7 @@ export function drawSoundField(
       let alpha: number;
       if (isSample && nowMs !== undefined) {
         const ageFrames = Math.max(0, (nowMs - entry.capturedAtMs) / PAGE_TRAIL_INTERVAL_MS);
-        alpha = TRAIL_ALPHA[0] * Math.pow(PAGE_TRAIL_DECAY_BASE, ageFrames);
+        alpha = TRAIL_ALPHA[0]! * Math.pow(PAGE_TRAIL_DECAY_BASE, ageFrames);
       } else {
         alpha = TRAIL_ALPHA[age] ?? 0.06;
       }
@@ -1078,7 +1078,7 @@ export function drawSpectrumChart(
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
-    traceSmoothPath(ctx, px, (i) => dbY(view.peakHoldDb[i]), count);
+    traceSmoothPath(ctx, px, (i) => dbY(view.peakHoldDb[i]!), count);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -1086,7 +1086,7 @@ export function drawSpectrumChart(
   // 主频谱迹线 + 淡填充（样条平滑）
   ctx.beginPath();
   ctx.moveTo(x0, y1);
-  traceSmoothPath(ctx, px, (i) => dbY(view.spectrumDb[i]), count, true);
+  traceSmoothPath(ctx, px, (i) => dbY(view.spectrumDb[i]!), count, true);
   ctx.lineTo(x1, y1);
   ctx.closePath();
   ctx.fillStyle = hexAlpha(colors.stamp, 0.08);
@@ -1094,14 +1094,14 @@ export function drawSpectrumChart(
   ctx.strokeStyle = colors.stamp;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  traceSmoothPath(ctx, px, (i) => dbY(view.spectrumDb[i]), count);
+  traceSmoothPath(ctx, px, (i) => dbY(view.spectrumDb[i]!), count);
   ctx.stroke();
   ctx.restore();
 
   // 游标
   if (cursorBin !== null && cursorBin >= 0 && cursorBin < count) {
     const cx = px(cursorBin);
-    const cy = dbY(view.spectrumDb[cursorBin]);
+    const cy = dbY(view.spectrumDb[cursorBin]!);
     ctx.strokeStyle = hexAlpha(colors.ink, 0.8);
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 3]);
@@ -1150,19 +1150,19 @@ const HEAT_LUT = (() => {
   const lut = new Uint8ClampedArray(256 * 3);
   for (let v = 0; v < 256; v += 1) {
     const t = v / 255;
-    let s0 = HEAT_STOPS[0];
-    let s1 = HEAT_STOPS[HEAT_STOPS.length - 1];
+    let s0 = HEAT_STOPS[0]!;
+    let s1 = HEAT_STOPS[HEAT_STOPS.length - 1]!;
     for (let k = 0; k < HEAT_STOPS.length - 1; k += 1) {
-      if (t >= HEAT_STOPS[k][0] && t <= HEAT_STOPS[k + 1][0]) {
-        s0 = HEAT_STOPS[k];
-        s1 = HEAT_STOPS[k + 1];
+      if (t >= HEAT_STOPS[k]![0] && t <= HEAT_STOPS[k + 1]![0]) {
+        s0 = HEAT_STOPS[k]!;
+        s1 = HEAT_STOPS[k + 1]!;
         break;
       }
     }
-    const f = (t - s0[0]) / Math.max(1e-6, s1[0] - s0[0]);
-    lut[v * 3] = lerp(s0[1], s1[1], f);
-    lut[v * 3 + 1] = lerp(s0[2], s1[2], f);
-    lut[v * 3 + 2] = lerp(s0[3], s1[3], f);
+    const f = (t - s0[0]!) / Math.max(1e-6, s1[0]! - s0[0]!);
+    lut[v * 3] = lerp(s0[1]!, s1[1]!, f);
+    lut[v * 3 + 1] = lerp(s0[2]!, s1[2]!, f);
+    lut[v * 3 + 2] = lerp(s0[3]!, s1[3]!, f);
   }
   return lut;
 })();
@@ -1191,19 +1191,19 @@ export function drawSpectrogram(
     const topY = 16;
     const botY = h - 24;
     for (let k = 0; k < rows; k += 1) {
-      const row = view.history[(view.historyHead + 1 + k) % rows];
+      const row = view.history[(view.historyHead + 1 + k) % rows]!;
       const depth = k / (rows - 1);
       const xL = lerp(w * 0.16, w * 0.05, depth);
       const xR = lerp(w * 0.84, w * 0.95, depth);
       const base = lerp(topY, botY, depth);
       const amp = lerp(0.11, 0.24, depth) * h;
       for (let i = 0; i < count; i += 1) {
-        const v = Math.pow(ridgeNorm(row[i]), 1.3);
+        const v = Math.pow(ridgeNorm(row[i]!), 1.3);
         ridgeVs[i] = v;
         ridgeYs[i] = base - v * amp;
       }
       const rx = (i: number) => lerp(xL, xR, i / (count - 1));
-      const ry = (i: number) => ridgeYs[i];
+      const ry = (i: number) => ridgeYs[i]!;
       // 遮挡填充（样条平滑，与墨线同轨）
       ctx.beginPath();
       ctx.moveTo(xL, base);
@@ -1223,7 +1223,7 @@ export function drawSpectrogram(
       ctx.lineWidth = lerp(0.7, 1.5, depth);
       let segStart = -1;
       for (let i = 0; i <= count; i += 1) {
-        const hot = i < count && ridgeVs[i] > 0.52;
+        const hot = i < count && ridgeVs[i]! > 0.52;
         if (hot && segStart < 0) segStart = i;
         if (!hot && segStart >= 0) {
           const segLen = i - segStart;
@@ -1272,16 +1272,16 @@ export function drawSpectrogram(
     }
     const image = offCtx.createImageData(count, rows);
     for (let k = 0; k < rows; k += 1) {
-      const row = view.history[(view.historyHead + 1 + k) % rows];
+      const row = view.history[(view.historyHead + 1 + k) % rows]!;
       for (let i = 0; i < count; i += 1) {
         // 热图专用地板 -66dB + gamma 1.25：底噪回归纸色
         const v = Math.round(
-          Math.pow(clamp((row[i] + 66) / 66, 0, 1), 1.25) * 255
+          Math.pow(clamp((row[i]! + 66) / 66, 0, 1), 1.25) * 255
         );
         const offset = (k * count + i) * 4;
-        image.data[offset] = HEAT_LUT[v * 3];
-        image.data[offset + 1] = HEAT_LUT[v * 3 + 1];
-        image.data[offset + 2] = HEAT_LUT[v * 3 + 2];
+        image.data[offset]! = HEAT_LUT[v * 3]!;
+        image.data[offset + 1]! = HEAT_LUT[v * 3 + 1]!;
+        image.data[offset + 2]! = HEAT_LUT[v * 3 + 2]!;
         image.data[offset + 3] = 255;
       }
     }
@@ -1380,7 +1380,7 @@ export function drawOscilloscope(
     win = points >> 1;
     start = points - win;
     for (let i = start; i >= 1; i -= 1) {
-      if (l[i - 1] <= 0 && l[i] > 0) {
+      if (l[i - 1]! <= 0 && l[i]! > 0) {
         start = i;
         break;
       }
@@ -1422,7 +1422,7 @@ export function drawOscilloscope(
     ctx.beginPath();
     for (let k = 0; k < win; k += 1) {
       const x = lerp(x0, x1, k / (win - 1));
-      const y = mid - clamp(data[start + k], -1.05, 1.05) * amp;
+      const y = mid - clamp(data[start + k]!, -1.05, 1.05) * amp;
       if (k === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }

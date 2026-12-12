@@ -21,8 +21,11 @@ pub struct AudioDevice {
 #[derive(Clone)]
 struct OutputEntry<D> {
     index: usize,
+    #[cfg(not(windows))]
     name: String,
     device: D,
+    #[cfg(windows)]
+    endpoint_id: Option<String>,
 }
 
 type CpalOutputDevice = OutputEntry<cpal::Device>;
@@ -41,7 +44,6 @@ struct OutputDeviceIdentity {
     name: String,
     is_default: bool,
     legacy_ids: Vec<String>,
-    name_occurrence: usize,
 }
 
 pub fn list_output_devices() -> Result<Vec<AudioDevice>> {
@@ -122,8 +124,8 @@ fn platform_resolve_output_device(device_id: &str) -> Result<ResolvedOutputDevic
 }
 
 /// 在已经枚举好的两份清单里找 `device_id` 对应的设备：先定位 WASAPI 端点（按端点 ID、
-/// 旧版 ID，或旧版「序号 + 名称」ID 里唯一对得上的名称），再按「名称 + 同名出现次序」
-/// 找到 cpal 那边的同一个设备；次序对不上时退而取第一个同名的。
+/// 旧版 ID，或旧版「序号 + 名称」ID 里唯一对得上的名称），再按 cpal 的原生端点 ID
+/// 精确匹配；端点已消失时返回错误，避免误开另一台同名设备。
 #[cfg(windows)]
 fn resolve_among<D: Clone>(
     identities: &[OutputDeviceIdentity],
@@ -132,8 +134,9 @@ fn resolve_among<D: Clone>(
 ) -> Result<(String, D)> {
     let identity =
         find_windows_identity(identities, device_id).ok_or(BackendError::DeviceNotFound)?;
-    cpal_device_by_name_occurrence(devices, &identity.name, identity.name_occurrence)
-        .or_else(|| devices.iter().find(|entry| entry.name == identity.name))
+    devices
+        .iter()
+        .find(|entry| entry.endpoint_id.as_deref() == Some(identity.id.as_str()))
         .map(|entry| (identity.id.clone(), entry.device.clone()))
         .ok_or(BackendError::DeviceNotFound)
 }
@@ -196,7 +199,9 @@ fn windows_output_device_identities(
             *count += 1;
             occurrence
         };
-        let cpal_index = cpal_device_by_name_occurrence(cpal_devices, &name, occurrence)
+        let cpal_index = cpal_devices
+            .iter()
+            .find(|entry| entry.endpoint_id.as_deref() == Some(id.as_str()))
             .map(|entry| entry.index)
             .unwrap_or(index as usize);
 
@@ -205,7 +210,6 @@ fn windows_output_device_identities(
             legacy_ids: legacy_device_ids(&name, occurrence, cpal_index),
             id,
             name,
-            name_occurrence: occurrence,
         });
     }
 
@@ -244,27 +248,21 @@ fn cpal_output_devices() -> Result<Vec<CpalOutputDevice>> {
     Ok(devices
         .enumerate()
         .map(|(index, device)| {
+            #[cfg(not(windows))]
             let name = device
-                .name()
+                .description()
+                .map(|description| description.name().to_string())
                 .unwrap_or_else(|_| format!("Output Device {}", index + 1));
             OutputEntry {
                 index,
+                #[cfg(not(windows))]
                 name,
+                #[cfg(windows)]
+                endpoint_id: device.id().ok().map(|id| id.1),
                 device,
             }
         })
         .collect())
-}
-
-fn cpal_device_by_name_occurrence<'a, D>(
-    devices: &'a [OutputEntry<D>],
-    name: &str,
-    occurrence: usize,
-) -> Option<&'a OutputEntry<D>> {
-    devices
-        .iter()
-        .filter(|entry| entry.name == name)
-        .nth(occurrence)
 }
 
 fn legacy_device_ids(name: &str, occurrence: usize, enum_index: usize) -> Vec<String> {
@@ -363,16 +361,20 @@ mod tests {
             name: name.into(),
             is_default: false,
             legacy_ids: legacy_device_ids(name, occurrence, enum_index),
-            name_occurrence: occurrence,
         }
     }
 
     #[cfg(windows)]
-    fn entry(index: usize, name: &str, device: &'static str) -> OutputEntry<&'static str> {
+    fn entry(
+        index: usize,
+        _name: &str,
+        endpoint_id: &str,
+        device: &'static str,
+    ) -> OutputEntry<&'static str> {
         OutputEntry {
             index,
-            name: name.into(),
             device,
+            endpoint_id: Some(endpoint_id.into()),
         }
     }
 
@@ -385,11 +387,11 @@ mod tests {
             identity("{ep-dac-a}", "USB DAC", 0, 1),
             identity("{ep-dac-b}", "USB DAC", 1, 2),
         ];
-        // cpal 那边的枚举顺序与 WASAPI 不同
+        // 两台同名设备在 cpal 那边顺序相反，端点 ID 仍必须正确匹配
         let devices = [
-            entry(0, "USB DAC", "dac-first"),
-            entry(1, "Speakers", "speakers"),
-            entry(2, "USB DAC", "dac-second"),
+            entry(0, "USB DAC", "{ep-dac-b}", "dac-second"),
+            entry(1, "Speakers", "{ep-speakers}", "speakers"),
+            entry(2, "USB DAC", "{ep-dac-a}", "dac-first"),
         ];
         let resolve = |id: &str| resolve_among(&identities, &devices, id).ok();
 
@@ -398,7 +400,7 @@ mod tests {
             resolve("{ep-speakers}"),
             Some(("{ep-speakers}".into(), "speakers"))
         );
-        // 两台同名设备按「同名出现次序」各自对应
+        // 两台同名设备按原生端点 ID 对应
         assert_eq!(
             resolve("{ep-dac-a}"),
             Some(("{ep-dac-a}".into(), "dac-first"))
@@ -429,16 +431,16 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn lookup_falls_back_to_the_first_same_named_device_and_fails_without_one() {
-        // WASAPI 报了第二台同名设备，cpal 只枚举到一台：退而取那一台
+    fn missing_endpoint_never_falls_back_to_another_same_named_device() {
+        // WASAPI 报了第二台同名设备，但 cpal 只剩第一台：必须拒绝误开
         let identities = [identity("{ep-dac-b}", "USB DAC", 1, 5)];
-        let devices = [entry(0, "USB DAC", "only-dac")];
+        let devices = [entry(0, "USB DAC", "{ep-dac-a}", "only-dac")];
         assert_eq!(
             resolve_among(&identities, &devices, "{ep-dac-b}").ok(),
-            Some(("{ep-dac-b}".into(), "only-dac"))
+            None
         );
         // cpal 那边完全没有这个名字：整个解析失败，而不是只给出 ID
-        let devices = [entry(0, "Headphones", "headphones")];
+        let devices = [entry(0, "Headphones", "{ep-headphones}", "headphones")];
         assert!(matches!(
             resolve_among(&identities, &devices, "{ep-dac-b}"),
             Err(BackendError::DeviceNotFound)

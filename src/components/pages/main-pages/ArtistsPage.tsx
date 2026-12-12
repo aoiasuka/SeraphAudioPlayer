@@ -138,7 +138,7 @@ export function ArtistsPage() {
                 )}
                 <span className="block truncate font-serif text-sm font-bold text-ink" title={displayName}>{displayName}</span>
                 <span className="mt-1 block truncate font-tw text-[11px] text-ink2">
-                  {artist.tracks.length} 首曲目 · {first.album}
+                  {artist.tracks.length} 首曲目 · {first?.album ?? ""}
                 </span>
               </button>
             );

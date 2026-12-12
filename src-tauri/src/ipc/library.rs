@@ -11,6 +11,7 @@ mod deletion;
 mod display;
 mod dsd_tags;
 mod exclude;
+mod fingerprint;
 mod local_lyrics;
 mod lrc_export;
 mod lyrics;
@@ -22,6 +23,7 @@ mod online_covers;
 mod online_lyrics;
 mod prelude;
 mod qq_des;
+mod remote_covers;
 mod snapshot;
 mod storage;
 #[cfg(test)]
@@ -48,4 +50,5 @@ pub(crate) use metadata::{
     color_pair, format_bitrate, format_channels, format_file_size, format_sample_rate,
 };
 pub use online_covers::*;
-pub use types::{ImportedTrack, LyricDocument};
+pub(crate) use remote_covers::cache_bilibili_cover;
+pub use types::{AudioSpec, ImportedTrack, LyricDocument};

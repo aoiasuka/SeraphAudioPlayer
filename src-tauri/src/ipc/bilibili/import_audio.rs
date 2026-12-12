@@ -135,7 +135,7 @@ pub(crate) async fn download_bilibili_track(
     .await
     .ok()
     .flatten();
-    track_from_resolved_audio(
+    let mut track = track_from_resolved_audio(
         &ResolvedAudio {
             video,
             page,
@@ -144,7 +144,17 @@ pub(crate) async fn download_bilibili_track(
         &final_path,
         ffmpeg_path.is_some(),
         probed.as_ref(),
-    )
+    )?;
+    if !track.cover.is_empty() {
+        track.cover = match crate::ipc::library::cache_bilibili_cover(app, &track.cover).await {
+            Ok(cover) => cover,
+            Err(err) => {
+                tracing::warn!("B 站封面缓存失败：{err}");
+                String::new()
+            }
+        };
+    }
+    Ok(track)
 }
 
 /// P0-1：仅允许 B 站官方域名，防止把请求（尤其是登录 Cookie）发往任意用户输入的 URL。
@@ -830,6 +840,20 @@ pub(crate) fn track_from_resolved_audio(
     let format = resolved.stream.format_label().to_string();
 
     Ok(ImportedTrack {
+        content_fingerprint: None,
+        audio_spec: Some(crate::ipc::library::AudioSpec {
+            bit_depth: probed
+                .map(|info| info.bit_depth.0)
+                .filter(|&value| value > 0),
+            sample_rate: probed
+                .map(|info| info.sample_rate.0)
+                .filter(|&value| value > 0),
+            bitrate_bps: resolved.stream.bandwidth,
+            channels: probed
+                .map(|info| info.channels.0)
+                .filter(|&value| value > 0),
+            size_bytes: metadata.len(),
+        }),
         id: format!("bilibili-{}-{}", video.bvid.to_ascii_lowercase(), page.cid),
         // BILI-05：标题、专辑、音轨号、来源身份都按分 P 给（规则见 `pages.rs`）。
         title: page_title(video, page),
@@ -894,4 +918,20 @@ pub(crate) fn temp_download_path(path: &Path) -> PathBuf {
         .map(|value| value.as_nanos())
         .unwrap_or_default();
     path.with_file_name(format!("{file_name}.{nanos}-{counter}.download"))
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn flac_is_selected_with_all_preferences_enabled() {
+        let dash = serde_json::from_value(serde_json::json!({
+            "flac": { "audio": { "baseUrl": "https://example.org/audio.flac", "codecs": "fLaC", "bandwidth": 800000 } },
+            "dolby": { "type": 2, "audio": [{ "baseUrl": "https://example.org/atmos.eac3", "codecs": "ec-3", "bandwidth": 1000000 }] }
+        })).unwrap();
+        assert!(matches!(
+            select_audio_stream(dash, true, true, true).unwrap().kind,
+            AudioKind::Flac
+        ));
+    }
 }

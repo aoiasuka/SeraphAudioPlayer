@@ -132,7 +132,7 @@ describe("B 站分 P 导入（BILI-05）", () => {
     );
     await usePlayerStore.getState().importBilibiliAudio(BVID, { ...OPTIONS, multiPage: "first" });
     expect(usePlayerStore.getState().playlist).toHaveLength(1);
-    expect(usePlayerStore.getState().playlist[0].format).toBe("FLAC");
+    expect(usePlayerStore.getState().playlist[0]!.format).toBe("FLAC");
     expect(usePlayerStore.getState().notification?.text).toBe("已更新 B 站音频: 视频标题");
   });
 
@@ -206,9 +206,9 @@ describe("B 站分 P 导入（BILI-05）", () => {
     const state = usePlayerStore.getState();
     expect(state.playlist.map((item) => item.id)).toEqual([legacy.id, pageTrack(2).id]);
     // 第 1 P 与旧记录是同一条：标题换成分 P 标题，id 不变
-    expect(state.playlist[0].title).toBe("第 1 首");
-    expect(state.liked[legacy.id]).toBe(true);
-    expect(state.userPlaylists[0].trackIds).toEqual([legacy.id]);
+    expect(state.playlist[0]!.title).toBe("第 1 首");
+    expect(state.liked[legacy.id]!).toBe(true);
+    expect(state.userPlaylists[0]!.trackIds).toEqual([legacy.id]);
     expect(state.notification?.text).toBe("分 P 导入完成：新增 1 首，更新 1 首，失败 1 首");
   });
 
