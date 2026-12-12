@@ -643,26 +643,14 @@ impl PlaybackEngine {
         track_id: &str,
         start_seconds: f64,
     ) -> Result<OpenedOutput> {
-        // DEV-01：设备与端点 ID 一次取齐，下面的 24 位探测和独占渲染线程都用这个端点 ID
+        // DEV-01：设备与端点 ID 一次取齐，下面的独占渲染线程直接用这个端点 ID
         let (device, endpoint_id) = self.selected_output()?;
         let (sample_format, config) = select_output_config(&device, info, driver)?;
-        // OUT5-01：独占模式下 16 位及以下的源，设备支持时也用 24 位容器输出，
-        // 软件音量衰减不再直接吃掉 16 位的分辨率。设备不支持（或探测失败）时保持 16 位。
-        let sample_format = if driver == OutputDriver::WasapiExclusive
-            && sample_format == SampleFormat::I16
-            && !prefer_unprocessed_i16(info, self.volume, &self.dsp.snapshot(), &config)
-            && exclusive_supports_24_bit(
-                endpoint_id.as_deref(),
-                config.sample_rate,
-                config.channels,
-            ) {
-            SampleFormat::I32
-        } else {
-            sample_format
-        };
+        let exclusive_pref = (driver == OutputDriver::WasapiExclusive)
+            .then(|| exclusive_bit_preference(info, self.volume, &self.dsp.snapshot(), &config));
         let output_rate = config.sample_rate;
         let output_channels = usize::from(config.channels).max(1);
-        let output_format = output_format_event(
+        let mut output_format = output_format_event(
             track_id,
             driver,
             sample_format,
@@ -684,14 +672,20 @@ impl PlaybackEngine {
 
         let (stream, render_worker) = match driver {
             OutputDriver::WasapiExclusive => {
-                let worker = spawn_wasapi_exclusive_render_worker(
+                let preference =
+                    exclusive_pref.unwrap_or(ExclusiveBitPreference::Require24BitOrHigher);
+                let (worker, pcm_format) = spawn_wasapi_exclusive_render_worker(
                     endpoint_id,
                     config.clone(),
-                    sample_format,
+                    preference,
                     shared.clone(),
                     consumer,
                     self.event_bus.clone(),
                 )?;
+                // 渲染线程协商（含 Initialize）后才确定最终容器；报告设备实际接受的位深。
+                if let PlayerEvent::OutputFormat { output_bits, .. } = &mut output_format {
+                    *output_bits = pcm_format.valid_bits() as u16;
+                }
                 (None, Some(worker))
             }
             OutputDriver::Shared => {
@@ -1514,6 +1508,21 @@ fn prefer_unprocessed_i16(
                 && !dsp.crossfeed.enabled))
 }
 
+fn exclusive_bit_preference(
+    info: &StreamInfo,
+    volume: f32,
+    dsp: &DspSettings,
+    config: &StreamConfig,
+) -> ExclusiveBitPreference {
+    if info.bit_depth.0 == 0 || info.bit_depth.0 > 16 {
+        ExclusiveBitPreference::Require24BitOrHigher
+    } else if prefer_unprocessed_i16(info, volume, dsp, config) {
+        ExclusiveBitPreference::Prefer16BitPassthrough
+    } else {
+        ExclusiveBitPreference::Prefer24BitWith16Fallback
+    }
+}
+
 /// 把单包样本走完：channel remap → 跨包 sinc 重采样 → 写入 output scratch。
 /// 用持久化 `StatefulSincResampler` 避免每包独立计算（旧 #7 包边界 click）+ 减少分配。
 fn adapt_samples_into(
@@ -1720,6 +1729,42 @@ mod tests {
         dsp.enabled = true;
         dsp.preamp = -1.0;
         assert!(!prefer_unprocessed_i16(&info, 1.0, &dsp, &config));
+        assert_eq!(
+            exclusive_bit_preference(
+                &stream_info(48_000, 16, 2),
+                1.0,
+                &DspSettings::default(),
+                &config
+            ),
+            ExclusiveBitPreference::Prefer16BitPassthrough
+        );
+        assert_eq!(
+            exclusive_bit_preference(
+                &stream_info(48_000, 16, 2),
+                0.9,
+                &DspSettings::default(),
+                &config
+            ),
+            ExclusiveBitPreference::Prefer24BitWith16Fallback
+        );
+        assert_eq!(
+            exclusive_bit_preference(
+                &stream_info(48_000, 0, 2),
+                1.0,
+                &DspSettings::default(),
+                &config
+            ),
+            ExclusiveBitPreference::Require24BitOrHigher
+        );
+        assert_eq!(
+            exclusive_bit_preference(
+                &stream_info(48_000, 24, 2),
+                1.0,
+                &DspSettings::default(),
+                &config
+            ),
+            ExclusiveBitPreference::Require24BitOrHigher
+        );
         let mut dither = TpdfDither::default();
         for input in i16::MIN..=i16::MAX {
             assert_eq!(

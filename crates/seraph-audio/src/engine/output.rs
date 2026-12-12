@@ -1,6 +1,128 @@
 //! 共享输出配置与 WASAPI 独占渲染线程。
 use super::*;
 
+/// WASAPI 的设备字节布局独立于引擎内部的采样类型。
+/// 同为 24 位有效数据，驱动可能只接受三字节打包或四字节容器中的一种。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ExclusivePcmFormat {
+    I16,
+    I24In32,
+    I24Packed,
+    I32,
+}
+
+impl ExclusivePcmFormat {
+    fn store_bits(self) -> usize {
+        match self {
+            Self::I16 => 16,
+            Self::I24In32 | Self::I32 => 32,
+            Self::I24Packed => 24,
+        }
+    }
+
+    pub(super) fn valid_bits(self) -> usize {
+        match self {
+            Self::I16 => 16,
+            Self::I24In32 | Self::I24Packed => 24,
+            Self::I32 => 32,
+        }
+    }
+}
+
+/// 独占模式的目标位深偏好，决定候选格式顺序与是否允许回退到 16 位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ExclusiveBitPreference {
+    /// 已知 ≤16 位源且无处理（单位增益、无 DSP、原采样率与声道）：
+    /// 优先 16 位直通；若设备独占不接受 16 位，再升级到 24/32 位无损容器（零填充依然位精确）。
+    Prefer16BitPassthrough,
+    /// 已知 ≤16 位源但有音量衰减或 DSP 处理：
+    /// 优先 24/32 位容器保住动态余量；若设备不支持（包括 Initialize 失败）再回退到 16 位独占。
+    Prefer24BitWith16Fallback,
+    /// 已知 >16 位源或位深未知（0）：
+    /// 必须保持至少 24 位精度，绝不静默降到 16 位。
+    Require24BitOrHigher,
+}
+
+impl ExclusiveBitPreference {
+    fn candidates(self) -> &'static [ExclusivePcmFormat] {
+        match self {
+            Self::Prefer16BitPassthrough => &[
+                ExclusivePcmFormat::I16,
+                ExclusivePcmFormat::I24In32,
+                ExclusivePcmFormat::I24Packed,
+                ExclusivePcmFormat::I32,
+            ],
+            Self::Prefer24BitWith16Fallback => &[
+                ExclusivePcmFormat::I24In32,
+                ExclusivePcmFormat::I24Packed,
+                ExclusivePcmFormat::I32,
+                ExclusivePcmFormat::I16,
+            ],
+            Self::Require24BitOrHigher => &[
+                ExclusivePcmFormat::I24In32,
+                ExclusivePcmFormat::I24Packed,
+                ExclusivePcmFormat::I32,
+            ],
+        }
+    }
+}
+
+enum ExclusiveAttemptOutcome<T> {
+    Accepted(T),
+    Rejected(String),
+    Fatal(BackendError),
+}
+
+fn negotiate_exclusive_candidates<T>(
+    preference: ExclusiveBitPreference,
+    mut try_format: impl FnMut(ExclusivePcmFormat) -> ExclusiveAttemptOutcome<T>,
+) -> Result<(ExclusivePcmFormat, T)> {
+    let mut errors = Vec::new();
+    for &format in preference.candidates() {
+        match try_format(format) {
+            ExclusiveAttemptOutcome::Accepted(accepted) => return Ok((format, accepted)),
+            ExclusiveAttemptOutcome::Rejected(error) => errors.push(format!("{format:?}: {error}")),
+            ExclusiveAttemptOutcome::Fatal(err) => return Err(err),
+        }
+    }
+    Err(BackendError::ExclusiveModeUnavailable(errors.join("; ")))
+}
+
+/// 保持采样率、声道和目标位深策略，仅尝试不同容器及驱动接受的格式描述。
+#[cfg(test)]
+fn negotiate_exclusive_format<T>(
+    preference: ExclusiveBitPreference,
+    mut try_format: impl FnMut(ExclusivePcmFormat) -> std::result::Result<T, String>,
+) -> Result<(ExclusivePcmFormat, T)> {
+    negotiate_exclusive_candidates(preference, |format| match try_format(format) {
+        Ok(accepted) => ExclusiveAttemptOutcome::Accepted(accepted),
+        Err(err) => ExclusiveAttemptOutcome::Rejected(err),
+    })
+}
+
+/// 计算 `PollingExclusive` 的目标缓冲时长（100ns 单位）：
+/// 至少包含 16 个对齐周期且不低于 `MIN_EXCLUSIVE_BUFFER_HNS`（100 ms），
+/// 并按整数倍对齐周期的帧数折算，避免 clamp 后破坏硬件 128 字节对齐。
+fn exclusive_buffer_duration_hns(period_hns: i64, sample_rate: u32) -> i64 {
+    let period_hns = period_hns.max(1);
+    let min_periods = ((MIN_EXCLUSIVE_BUFFER_HNS + period_hns - 1) / period_hns).max(16);
+    let rate = i64::from(sample_rate.max(1));
+    let period_frames = ((period_hns as f64 * rate as f64) / 10_000_000.0)
+        .round()
+        .max(1.0) as i64;
+    let total_frames = min_periods.saturating_mul(period_frames);
+    ((10_000_000.0 / rate as f64 * total_frames as f64) + 0.5) as i64
+}
+
+fn exclusive_period_frames(effective_period_hns: i64, sample_rate: u32, buffer_frames: u32) -> u32 {
+    // 安全边界与写入粒度必须严格小于 buffer_frames，否则渲染循环里的
+    // `frames > period_frames` 永远无法成立并静默卡死。
+    let max_period = (buffer_frames / 2).max(1);
+    ((effective_period_hns.max(1) as u64).saturating_mul(u64::from(sample_rate.max(1)))
+        / 10_000_000)
+        .clamp(1, u64::from(max_period)) as u32
+}
+
 pub(super) fn build_output_stream(
     device: &cpal::Device,
     config: &StreamConfig,
@@ -248,11 +370,11 @@ pub(super) fn output_format_priority(format: SampleFormat) -> u8 {
 pub(super) fn spawn_wasapi_exclusive_render_worker(
     endpoint_id: Option<String>,
     config: StreamConfig,
-    sample_format: SampleFormat,
+    preference: ExclusiveBitPreference,
     shared: Arc<PlaybackShared>,
     consumer: Consumer<QueuedSample>,
     event_bus: EventBus,
-) -> Result<JoinHandle<Result<()>>> {
+) -> Result<(JoinHandle<Result<()>>, ExclusivePcmFormat)> {
     let (ready_tx, ready_rx) = mpsc::channel();
     let shared_for_worker = shared.clone();
     let worker = thread::Builder::new()
@@ -261,7 +383,7 @@ pub(super) fn spawn_wasapi_exclusive_render_worker(
             run_wasapi_exclusive_render_worker(
                 endpoint_id,
                 config,
-                sample_format,
+                preference,
                 shared_for_worker,
                 consumer,
                 ready_tx,
@@ -270,14 +392,14 @@ pub(super) fn spawn_wasapi_exclusive_render_worker(
         })
         .map_err(|err| BackendError::Internal(format!("failed to spawn render thread: {err}")))?;
 
-    // 等待 worker 完成 IAudioClient::Initialize + start_stream。
+    // 等待 worker 完成格式协商 + IAudioClient::Initialize + start_stream。
     // 慢速 DAC / 高采样率独占协商可能需要数秒，给 8 秒上限。
     match ready_rx.recv_timeout(Duration::from_secs(8)) {
-        Ok(Ok(())) => Ok(worker),
-        Ok(Err(message)) => {
+        Ok(Ok(pcm_format)) => Ok((worker, pcm_format)),
+        Ok(Err(err)) => {
             shared.stopped.store(true, Ordering::Release);
             let _ = worker.join();
-            Err(BackendError::ExclusiveModeUnavailable(message))
+            Err(err)
         }
         Err(_) => {
             // 超时：视为启动失败。F-4：不 join——worker 很可能正卡死在驱动调用内部，
@@ -293,66 +415,15 @@ pub(super) fn spawn_wasapi_exclusive_render_worker(
     }
 }
 
-/// 探测独占模式下设备是否接受 24 位（32 位容器）整数格式。
-///
-/// 在独立线程里做：COM 需要按线程初始化，且驱动调用可能卡住——超时按「不支持」处理，
-/// 调用方退回 16 位，行为与改动前一致。
-///
-/// `endpoint_id` 是已经解析好的 WASAPI 端点 ID；`None` 表示系统默认设备。
-#[cfg(windows)]
-pub(super) fn exclusive_supports_24_bit(
-    endpoint_id: Option<&str>,
-    sample_rate: u32,
-    channels: u16,
-) -> bool {
-    let endpoint_id = endpoint_id.map(str::to_owned);
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        use wasapi::{Direction, SampleType, WaveFormat};
-        let supported = (|| {
-            wasapi::initialize_mta().ok().ok()?;
-            let enumerator = wasapi::DeviceEnumerator::new().ok()?;
-            let device = match endpoint_id.as_deref() {
-                Some(id) => enumerator.get_device(id).ok()?,
-                None => enumerator.get_default_device(&Direction::Render).ok()?,
-            };
-            let audio_client = device.get_iaudioclient().ok()?;
-            let format = WaveFormat::new(
-                32,
-                24,
-                &SampleType::Int,
-                sample_rate as usize,
-                usize::from(channels),
-                None,
-            );
-            audio_client
-                .is_supported_exclusive_with_quirks(&format)
-                .ok()
-        })()
-        .is_some();
-        let _ = tx.send(supported);
-    });
-    rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
-}
-
-#[cfg(not(windows))]
-pub(super) fn exclusive_supports_24_bit(
-    _endpoint_id: Option<&str>,
-    _sample_rate: u32,
-    _channels: u16,
-) -> bool {
-    false
-}
-
 #[cfg(not(windows))]
 pub(super) fn spawn_wasapi_exclusive_render_worker(
     _endpoint_id: Option<String>,
     _config: StreamConfig,
-    _sample_format: SampleFormat,
+    _preference: ExclusiveBitPreference,
     _shared: Arc<PlaybackShared>,
     _consumer: Consumer<QueuedSample>,
     _event_bus: EventBus,
-) -> Result<JoinHandle<Result<()>>> {
+) -> Result<(JoinHandle<Result<()>>, ExclusivePcmFormat)> {
     Err(BackendError::ExclusiveModeUnavailable(
         "WASAPI exclusive output is only available on Windows".into(),
     ))
@@ -362,18 +433,19 @@ pub(super) fn spawn_wasapi_exclusive_render_worker(
 pub(super) fn run_wasapi_exclusive_render_worker(
     endpoint_id: Option<String>,
     config: StreamConfig,
-    sample_format: SampleFormat,
+    preference: ExclusiveBitPreference,
     shared: Arc<PlaybackShared>,
     mut consumer: Consumer<QueuedSample>,
-    ready_tx: Sender<std::result::Result<(), String>>,
+    ready_tx: Sender<std::result::Result<ExclusivePcmFormat, BackendError>>,
     event_bus: EventBus,
 ) -> Result<()> {
     use wasapi::{Direction, SampleType, StreamMode, WaveFormat};
 
     // 任何提前 return 都通过这个 helper 把失败原因送回主线程，
     // 避免 spawn_wasapi_exclusive_render_worker 在 recv_timeout 处永远等待。
-    let signal_err = |tx: &Sender<std::result::Result<(), String>>, err: &BackendError| {
-        let _ = tx.send(Err(err.to_string()));
+    let signal_err = |tx: &Sender<std::result::Result<ExclusivePcmFormat, BackendError>>,
+                      err: &BackendError| {
+        let _ = tx.send(Err(err.clone()));
     };
 
     let init_result: Result<(
@@ -382,6 +454,7 @@ pub(super) fn run_wasapi_exclusive_render_worker(
         u32,
         u32,
         Duration,
+        ExclusivePcmFormat,
     )> = (|| {
         wasapi::initialize_mta()
             .ok()
@@ -398,67 +471,117 @@ pub(super) fn run_wasapi_exclusive_render_worker(
                 .map_err(|err| BackendError::DeviceLost(err.to_string()))?,
         };
 
-        let mut audio_client = device
-            .get_iaudioclient()
-            .map_err(|err| BackendError::DeviceLost(err.to_string()))?;
-        // 独占模式只用整数格式：16 位，或 24 位有效位装在 32 位容器里
-        // （`select_output_config` 不会给出别的格式）。
-        let (store_bits, valid_bits) = match sample_format {
-            SampleFormat::I16 => (16, 16),
-            SampleFormat::I32 => (32, 24),
-            other => {
-                return Err(BackendError::UnsupportedFormat(format!(
-                    "exclusive output sample format {other:?}"
-                )));
-            }
-        };
-        let desired_format = WaveFormat::new(
-            store_bits,
-            valid_bits,
-            &SampleType::Int,
-            config.sample_rate as usize,
-            usize::from(config.channels),
-            None,
+        let mut reusable_client = Some(
+            device
+                .get_iaudioclient()
+                .map_err(|err| BackendError::DeviceLost(err.to_string()))?,
         );
-        let desired_format = audio_client
-            .is_supported_exclusive_with_quirks(&desired_format)
-            .map_err(|err| exclusive_mode_unavailable(err.to_string()))?;
-        let desired_period = wasapi::calculate_period_100ns(
-            i64::from(DEFAULT_EXCLUSIVE_PERIOD_FRAMES),
-            i64::from(desired_format.get_samplespersec()),
-        );
-        let period = audio_client
-            .calculate_aligned_period_near(desired_period, Some(128), &desired_format)
-            .unwrap_or(desired_period);
-        // v0.5.1：缓冲深度加 100ms 下限——16×period 在高采样率下只有 ~23ms
-        // （512 帧 @352.8k），睡眠抖动即可击穿；时长下限让水位与采样率无关。
-        let mode = StreamMode::PollingExclusive {
-            period_hns: period,
-            buffer_duration_hns: (16 * period).max(MIN_EXCLUSIVE_BUFFER_HNS),
-        };
+        let (pcm_format, (audio_client, effective_period)) =
+            negotiate_exclusive_candidates(preference, |packing| {
+                let mut audio_client = match reusable_client.take() {
+                    Some(client) => client,
+                    None => match device.get_iaudioclient() {
+                        Ok(client) => client,
+                        Err(err) => {
+                            return ExclusiveAttemptOutcome::Fatal(BackendError::DeviceLost(
+                                err.to_string(),
+                            ));
+                        }
+                    },
+                };
+                let format = WaveFormat::new(
+                    packing.store_bits(),
+                    packing.valid_bits(),
+                    &SampleType::Int,
+                    config.sample_rate as usize,
+                    usize::from(config.channels),
+                    None,
+                );
+                let desired_format = match audio_client.is_supported_exclusive_with_quirks(&format)
+                {
+                    Ok(fmt) => fmt,
+                    Err(err) => {
+                        // IsFormatSupported 失败未初始化客户端，下一候选可直接复用。
+                        reusable_client = Some(audio_client);
+                        return ExclusiveAttemptOutcome::Rejected(format!(
+                            "{} Hz / {} ch: {err}",
+                            config.sample_rate, config.channels
+                        ));
+                    }
+                };
 
-        // fallback 分支会换用更大的对齐周期，写入对齐与睡眠节奏必须跟实际
-        // 生效的周期走，否则对齐粒度失真。
-        let mut effective_period = period;
-        audio_client
-            .initialize_client(&desired_format, &Direction::Render, &mode)
-            .or_else(|err| {
-                let buffer_size = audio_client.get_buffer_size()?;
-                let aligned_period = wasapi::calculate_period_100ns(
-                    i64::from(buffer_size),
+                let desired_period = wasapi::calculate_period_100ns(
+                    i64::from(DEFAULT_EXCLUSIVE_PERIOD_FRAMES),
                     i64::from(desired_format.get_samplespersec()),
                 );
-                audio_client = device.get_iaudioclient()?;
+                let period = audio_client
+                    .calculate_aligned_period_near(desired_period, Some(128), &desired_format)
+                    .unwrap_or(desired_period)
+                    .max(1);
+                let buffer_duration_hns =
+                    exclusive_buffer_duration_hns(period, desired_format.get_samplespersec());
                 let mode = StreamMode::PollingExclusive {
-                    period_hns: aligned_period,
-                    buffer_duration_hns: (16 * aligned_period).max(MIN_EXCLUSIVE_BUFFER_HNS),
+                    period_hns: period,
+                    buffer_duration_hns,
                 };
-                effective_period = aligned_period;
-                audio_client
-                    .initialize_client(&desired_format, &Direction::Render, &mode)
-                    .map_err(|_| err)
-            })
-            .map_err(|err| exclusive_mode_unavailable(err.to_string()))?;
+
+                let mut effective_period = period;
+                if let Err(err) =
+                    audio_client.initialize_client(&desired_format, &Direction::Render, &mode)
+                {
+                    // 非对齐类失败时 GetBufferSize 通常也报错，直接按 Rejection 进入下一候选格式。
+                    let Ok(aligned_buffer_frames) = audio_client.get_buffer_size() else {
+                        return ExclusiveAttemptOutcome::Rejected(err.to_string());
+                    };
+                    let aligned_buffer_hns = wasapi::calculate_period_100ns(
+                        i64::from(aligned_buffer_frames.max(1)),
+                        i64::from(desired_format.get_samplespersec().max(1)),
+                    );
+                    audio_client = match device.get_iaudioclient() {
+                        Ok(client) => client,
+                        Err(reopen_err) => {
+                            return ExclusiveAttemptOutcome::Fatal(BackendError::DeviceLost(
+                                reopen_err.to_string(),
+                            ));
+                        }
+                    };
+                    // PollingExclusive 下 GetBufferSize 返回整块缓冲的对齐帧数，
+                    // 不能当单周期再 ×16；先保持 period_hns 重试对齐后的缓冲时长。
+                    let retry_mode = StreamMode::PollingExclusive {
+                        period_hns: period,
+                        buffer_duration_hns: aligned_buffer_hns,
+                    };
+                    if audio_client
+                        .initialize_client(&desired_format, &Direction::Render, &retry_mode)
+                        .is_err()
+                    {
+                        audio_client = match device.get_iaudioclient() {
+                            Ok(client) => client,
+                            Err(reopen_err) => {
+                                return ExclusiveAttemptOutcome::Fatal(BackendError::DeviceLost(
+                                    reopen_err.to_string(),
+                                ));
+                            }
+                        };
+                        let fallback_mode = StreamMode::PollingExclusive {
+                            period_hns: 0,
+                            buffer_duration_hns: aligned_buffer_hns,
+                        };
+                        if audio_client
+                            .initialize_client(&desired_format, &Direction::Render, &fallback_mode)
+                            .is_err()
+                        {
+                            return ExclusiveAttemptOutcome::Rejected(err.to_string());
+                        }
+                        effective_period = (aligned_buffer_hns / 16).max(1);
+                    }
+                }
+                ExclusiveAttemptOutcome::Accepted((audio_client, effective_period))
+            })?;
+        debug!(
+            "WASAPI exclusive format: {} Hz / {} ch / {:?}",
+            config.sample_rate, config.channels, pcm_format
+        );
 
         let render_client = audio_client
             .get_audiorenderclient()
@@ -466,11 +589,8 @@ pub(super) fn run_wasapi_exclusive_render_worker(
         let buffer_frames = audio_client
             .get_buffer_size()
             .map_err(|err| BackendError::DeviceLost(err.to_string()))?;
-        // 设备周期对应的帧数（写入对齐粒度）。
-        let period_frames = ((effective_period.max(1) as u64)
-            .saturating_mul(u64::from(config.sample_rate.max(1)))
-            / 10_000_000)
-            .clamp(1, u64::from(buffer_frames.max(1))) as u32;
+        let period_frames =
+            exclusive_period_frames(effective_period, config.sample_rate, buffer_frames);
         // v0.5.1：睡半个设备周期（≈5ms @48k，clamp 2–10ms）。v0.5.0 按整周期
         // 唤醒 + 每拍全量填满曾在部分 USB DAC 上产生周期性电流声——USB Audio
         // 驱动按 1ms USB 帧粒度报告 padding，瞬时可用空间可能虚大，写到全满
@@ -489,14 +609,15 @@ pub(super) fn run_wasapi_exclusive_render_worker(
             buffer_frames,
             period_frames,
             sleep_period,
+            pcm_format,
         ))
     })();
 
-    let (audio_client, render_client, buffer_frames, period_frames, sleep_period) =
+    let (audio_client, render_client, buffer_frames, period_frames, sleep_period, pcm_format) =
         match init_result {
             Ok(parts) => {
                 // 启动成功才通知主线程：避免 H-2 描述的「先 Started 后 Error」乱序
-                let _ = ready_tx.send(Ok(()));
+                let _ = ready_tx.send(Ok(parts.5));
                 parts
             }
             Err(err) => {
@@ -537,7 +658,7 @@ pub(super) fn run_wasapi_exclusive_render_worker(
             if writable > 0 {
                 render_wasapi_output_bytes(
                     writable as usize,
-                    sample_format,
+                    pcm_format,
                     &shared,
                     &mut consumer,
                     &mut state,
@@ -623,14 +744,10 @@ mod mmcss {
     }
 }
 
-pub(super) fn exclusive_mode_unavailable(detail: String) -> BackendError {
-    BackendError::ExclusiveModeUnavailable(detail)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_wasapi_output_bytes(
     frames: usize,
-    sample_format: SampleFormat,
+    pcm_format: ExclusivePcmFormat,
     shared: &PlaybackShared,
     consumer: &mut Consumer<QueuedSample>,
     state: &mut RenderState,
@@ -646,22 +763,271 @@ pub(super) fn render_wasapi_output_bytes(
         *sample = value
     });
 
+    encode_exclusive_pcm_samples(samples, pcm_format, dither, bytes);
+}
+
+fn encode_exclusive_pcm_samples(
+    samples: &[f32],
+    pcm_format: ExclusivePcmFormat,
+    dither: &mut TpdfDither,
+    bytes: &mut Vec<u8>,
+) {
     bytes.clear();
-    match sample_format {
-        SampleFormat::I16 => {
+    let sample_count = samples.len();
+    match pcm_format {
+        ExclusivePcmFormat::I16 => {
             bytes.reserve(sample_count * 2);
             for &sample in samples.iter() {
                 // F-14：×32768 + clamp + round，16bit 输出叠加 TPDF dither。
                 bytes.extend_from_slice(&quantize_i16_tpdf(sample, dither).to_le_bytes());
             }
         }
-        SampleFormat::I32 => {
+        ExclusivePcmFormat::I24In32 => {
             bytes.reserve(sample_count * 4);
             for &sample in samples.iter() {
                 // 24-in-32：有效 24bit 左移到高位。
                 bytes.extend_from_slice(&(quantize_i24_tpdf(sample, dither) << 8).to_le_bytes());
             }
         }
-        _ => {}
+        ExclusivePcmFormat::I24Packed => {
+            bytes.reserve(sample_count * 3);
+            for &sample in samples {
+                // 三字节小端 PCM：有效位从最低位开始，不能沿用 24-in-32 的左移。
+                bytes.extend_from_slice(&quantize_i24_tpdf(sample, dither).to_le_bytes()[..3]);
+            }
+        }
+        ExclusivePcmFormat::I32 => {
+            bytes.reserve(sample_count * 4);
+            for &sample in samples {
+                bytes.extend_from_slice(&quantize_i32(sample).to_le_bytes());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_24_is_tried_when_driver_rejects_24_in_32() {
+        let mut attempts = Vec::new();
+        let (packing, accepted) =
+            negotiate_exclusive_format(ExclusiveBitPreference::Require24BitOrHigher, |format| {
+                attempts.push((format.store_bits(), format.valid_bits()));
+                match format {
+                    ExclusivePcmFormat::I24Packed => Ok("96 kHz / stereo"),
+                    _ => Err("unsupported format (0x88890008)".into()),
+                }
+            })
+            .unwrap();
+        assert_eq!(attempts, [(32, 24), (24, 24)]);
+        assert_eq!(packing, ExclusivePcmFormat::I24Packed);
+        assert_eq!(accepted, "96 kHz / stereo");
+    }
+
+    #[test]
+    fn existing_24_in_32_and_16_bit_devices_keep_their_format() {
+        for (pref, expected) in [
+            (
+                ExclusiveBitPreference::Require24BitOrHigher,
+                ExclusivePcmFormat::I24In32,
+            ),
+            (
+                ExclusiveBitPreference::Prefer24BitWith16Fallback,
+                ExclusivePcmFormat::I24In32,
+            ),
+            (
+                ExclusiveBitPreference::Prefer16BitPassthrough,
+                ExclusivePcmFormat::I16,
+            ),
+        ] {
+            let mut attempts = 0;
+            let (packing, ()) = negotiate_exclusive_format(pref, |_| {
+                attempts += 1;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(packing, expected);
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[test]
+    fn full_32_bit_driver_format_preserves_high_resolution_output() {
+        let mut attempts = Vec::new();
+        let (packing, ()) =
+            negotiate_exclusive_format(ExclusiveBitPreference::Require24BitOrHigher, |format| {
+                attempts.push((format.store_bits(), format.valid_bits()));
+                if format == ExclusivePcmFormat::I32 {
+                    Ok(())
+                } else {
+                    Err("unsupported format".into())
+                }
+            })
+            .unwrap();
+        assert_eq!(attempts, [(32, 24), (24, 24), (32, 32)]);
+        assert_eq!(packing.valid_bits(), 32);
+        let mut bytes = Vec::new();
+        encode_exclusive_pcm_samples(
+            &[1.0 / 8_388_608.0, -1.0 / 8_388_608.0, -1.0, 1.0],
+            packing,
+            &mut TpdfDither::default(),
+            &mut bytes,
+        );
+        let (chunks, remainder) = bytes.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        let values: Vec<i32> = chunks
+            .iter()
+            .map(|&chunk| i32::from_le_bytes(chunk))
+            .collect();
+        assert_eq!(values, [256, -256, i32::MIN, i32::MAX]);
+    }
+
+    #[test]
+    fn rejected_24_bit_formats_fall_back_without_silently_reducing_precision() {
+        let error =
+            negotiate_exclusive_format::<()>(ExclusiveBitPreference::Require24BitOrHigher, |_| {
+                Err("unsupported format".into())
+            })
+            .unwrap_err();
+        assert!(matches!(error, BackendError::ExclusiveModeUnavailable(_)));
+        let message = error.to_string();
+        assert!(message.contains("I24In32"));
+        assert!(message.contains("I24Packed"));
+        assert!(message.contains("I32"));
+        assert!(!message.contains("I16"));
+    }
+
+    #[test]
+    fn sixteen_bit_sources_fall_back_between_16_and_24_bit_containers() {
+        // 有 DSP/音量衰减时优先 24/32-bit，若全拒（含 Initialize 失败）才退到 I16 独占，不直接丢给共享混音
+        let mut attempts = Vec::new();
+        let (packing, ()) = negotiate_exclusive_format(
+            ExclusiveBitPreference::Prefer24BitWith16Fallback,
+            |format| {
+                attempts.push(format);
+                if format == ExclusivePcmFormat::I16 {
+                    Ok(())
+                } else {
+                    Err("initialize rejected".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            attempts,
+            [
+                ExclusivePcmFormat::I24In32,
+                ExclusivePcmFormat::I24Packed,
+                ExclusivePcmFormat::I32,
+                ExclusivePcmFormat::I16,
+            ]
+        );
+        assert_eq!(packing, ExclusivePcmFormat::I16);
+
+        // 16-bit 无处理直通遇到只接受 24/32-bit 的设备时，升级到无损 24-in-32 容器保住独占模式
+        let mut passthrough_attempts = Vec::new();
+        let (packing, ()) =
+            negotiate_exclusive_format(ExclusiveBitPreference::Prefer16BitPassthrough, |format| {
+                passthrough_attempts.push(format);
+                if format == ExclusivePcmFormat::I24In32 {
+                    Ok(())
+                } else {
+                    Err("16-bit unsupported".into())
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            passthrough_attempts,
+            [ExclusivePcmFormat::I16, ExclusivePcmFormat::I24In32]
+        );
+        assert_eq!(packing, ExclusivePcmFormat::I24In32);
+    }
+
+    #[test]
+    fn device_lost_during_negotiation_aborts_without_trying_next_format() {
+        let mut attempts = Vec::new();
+        let err = negotiate_exclusive_candidates::<()>(
+            ExclusiveBitPreference::Prefer24BitWith16Fallback,
+            |format| {
+                attempts.push(format);
+                ExclusiveAttemptOutcome::Fatal(BackendError::DeviceLost("unplugged".into()))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(attempts, [ExclusivePcmFormat::I24In32]);
+        assert!(matches!(err, BackendError::DeviceLost(_)));
+    }
+
+    #[test]
+    fn exclusive_buffer_duration_preserves_period_multiple_and_headroom() {
+        for (rate, period_frames) in [
+            (44_100_u32, 512_i64),
+            (48_000, 512),
+            (88_200, 512),
+            (96_000, 512),
+            (176_400, 512),
+            (192_000, 512),
+            (352_800, 512),
+            (384_000, 512),
+        ] {
+            let period_hns = ((10_000_000.0 / f64::from(rate) * period_frames as f64) + 0.5) as i64;
+            let buffer_hns = exclusive_buffer_duration_hns(period_hns, rate);
+            assert!(
+                buffer_hns >= MIN_EXCLUSIVE_BUFFER_HNS,
+                "{rate} Hz buffer {buffer_hns} < 100ms"
+            );
+            let buffer_frames =
+                ((buffer_hns as f64 * f64::from(rate)) / 10_000_000.0).round() as i64;
+            assert_eq!(
+                buffer_frames % period_frames,
+                0,
+                "{rate} Hz buffer {buffer_frames} frames must stay an integer multiple of {period_frames}"
+            );
+            assert!(buffer_frames >= 16 * period_frames);
+            let effective_period_frames =
+                exclusive_period_frames(period_hns, rate, buffer_frames as u32);
+            assert!(effective_period_frames < buffer_frames as u32);
+        }
+
+        // 极端小缓冲下 period_frames 也必须严格小于 buffer_frames，防止 `frames > period_frames` 死锁
+        assert_eq!(exclusive_period_frames(1_000_000, 48_000, 64), 32);
+    }
+
+    #[test]
+    fn packed_24_bytes_preserve_sign_scale_channel_order_and_frame_length() {
+        // 三帧交错立体声，覆盖满幅、零、正负一个 LSB 和越界钳制。
+        let samples = [-1.0, 1.0, 0.0, 1.0 / 8_388_608.0, -1.0 / 8_388_608.0, 2.0];
+        let mut bytes = vec![0xaa; 64];
+        encode_exclusive_pcm_samples(
+            &samples,
+            ExclusivePcmFormat::I24Packed,
+            &mut TpdfDither::default(),
+            &mut bytes,
+        );
+        assert_eq!(bytes.len(), 3 * 2 * 3);
+        assert_eq!(
+            bytes,
+            [
+                0x00, 0x00, 0x80, 0xff, 0xff, 0x7f, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0xff, 0xff,
+                0xff, 0xff, 0xff, 0x7f,
+            ]
+        );
+        let mut in_32 = Vec::new();
+        encode_exclusive_pcm_samples(
+            &samples,
+            ExclusivePcmFormat::I24In32,
+            &mut TpdfDither::default(),
+            &mut in_32,
+        );
+        assert_eq!(in_32.len(), samples.len() * 4);
+        let (packed_chunks, packed_rem) = bytes.as_chunks::<3>();
+        let (in_32_chunks, in_32_rem) = in_32.as_chunks::<4>();
+        assert!(packed_rem.is_empty() && in_32_rem.is_empty());
+        for (packed, container) in packed_chunks.iter().zip(in_32_chunks.iter()) {
+            assert_eq!(container[0], 0);
+            assert_eq!(packed, &container[1..]);
+        }
     }
 }

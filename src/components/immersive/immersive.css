@@ -154,17 +154,8 @@
 .immersive-correlation small { display: block; font-size: 10px; color: var(--ink2); margin-top: 10px; }
 .immersive-correlation.is-negative output { color: var(--stamp); }
 
-.immersive-transport { flex: none; margin: 0 36px; border-top: 1px solid var(--ink); padding: 13px 0 18px; }
-.immersive-progress { display: grid; grid-template-columns: 38px minmax(0, 1fr) 38px; align-items: center; gap: 14px; height: 36px; }
-.immersive-progress time { font: 10px var(--tw); color: var(--ink2); text-align: right; }
-.immersive-progress time.immersive-elapsed { color: var(--stamp); text-align: left; }
-.immersive-progress-track { position: relative; min-width: 0; height: 32px; }
-.immersive-progress-track canvas { display: block; }
-.immersive-playhead { position: absolute; top: 0; bottom: 0; width: 1px; transform: translateX(-50%); background: var(--stamp); }
-.immersive-progress-track input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; touch-action: none; }
-.immersive-progress-track:focus-within { outline: 1px solid var(--stamp); outline-offset: 3px; }
-.immersive-progress-track input:disabled { cursor: default; }
-.immersive-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 20px; margin-top: 13px; min-height: 40px; }
+.immersive-transport { flex: none; margin: 0 32px; border-top: 1px solid rgba(43, 39, 34, 0.18); padding: 13px 0 18px; }
+.immersive-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 20px; margin-top: 8px; min-height: 40px; }
 .immersive-quality { display: flex; align-items: center; gap: 9px; font: 10px var(--tw); min-width: 0; }
 .immersive-quality > span { border: 1px solid var(--line); padding: 2px 5px; }
 .immersive-quality > small { font-size: 9px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -233,7 +224,7 @@
   .immersive-analysis-heading h2 small { display: none; }
   .immersive-field-body { grid-template-columns: minmax(0, 1fr); }
   .immersive-correlation { display: none; }
-  .immersive-transport { margin: 0 22px; }
+  .immersive-transport { margin: 0 24px; }
   .immersive-controls { gap: 8px; }
   .immersive-quality small { display: none; }
   .immersive-track-actions { gap: 0; }

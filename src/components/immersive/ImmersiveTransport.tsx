@@ -1,65 +1,11 @@
-import { useRef, useState, type RefObject } from "react";
+import type { RefObject } from "react";
 import { Heart, ListMusic, Pause, Play, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
-import { useWaveform } from "@/hooks/useWaveform";
-import { formatSeconds } from "@/lib/format";
+import { PrecisionProgress } from "@/components/player/PrecisionProgress";
 import { usePlayerStore } from "@/store/player";
 import type { Track } from "@/types/track";
 
 export function ImmersiveProgress({ track }: { track: Track }) {
-  const currentTime = usePlayerStore((s) => s.currentTime);
-  const isPlaying = usePlayerStore((s) => s.isPlaying);
-  const seek = usePlayerStore((s) => s.seek);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragging = useRef(false);
-  const [previewTime, setPreviewTime] = useState<number | null>(null);
-  const duration = Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0;
-  const elapsed = previewTime ?? currentTime;
-  const time = Number.isFinite(elapsed) ? Math.max(0, duration ? Math.min(elapsed, duration) : elapsed) : 0;
-  useWaveform(canvasRef, { track, currentTime: time, isPlaying });
-
-  const cancelDrag = () => { dragging.current = false; setPreviewTime(null); };
-
-  return (
-    <div className="immersive-progress">
-      <time className="immersive-elapsed">{formatSeconds(time)}</time>
-      <div className="immersive-progress-track">
-        {/* 延续主播放器的装饰波形，真实进度与 seek 均来自同一个播放 store。 */}
-        <canvas ref={canvasRef} aria-hidden="true" />
-        <i className="immersive-playhead" style={{ left: `${duration ? time / duration * 100 : 0}%` }} aria-hidden="true" />
-        <input
-          type="range"
-          min={0}
-          max={duration || 1}
-          step={0.1}
-          value={duration ? time : 0}
-          disabled={!duration}
-          aria-label="播放进度"
-          aria-valuetext={`${formatSeconds(time)} / ${duration ? formatSeconds(duration) : "时长未知"}`}
-          onPointerDown={(event) => {
-            if (!duration) return;
-            dragging.current = true;
-            setPreviewTime(time);
-            event.currentTarget.setPointerCapture(event.pointerId);
-          }}
-          onChange={(event) => {
-            const value = Number(event.currentTarget.value);
-            if (dragging.current) setPreviewTime(value);
-            else seek(value);
-          }}
-          onPointerUp={(event) => {
-            if (!dragging.current) return;
-            const value = Number(event.currentTarget.value);
-            cancelDrag();
-            seek(value);
-          }}
-          onPointerCancel={cancelDrag}
-          onLostPointerCapture={cancelDrag}
-          onBlur={cancelDrag}
-        />
-      </div>
-      <time>{duration ? formatSeconds(duration) : "--:--"}</time>
-    </div>
-  );
+  return <PrecisionProgress key={track.id} track={track} />;
 }
 
 function TransportButtons() {

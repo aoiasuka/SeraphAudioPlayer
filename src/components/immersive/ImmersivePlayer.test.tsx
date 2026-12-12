@@ -114,12 +114,12 @@ describe("沉浸播放的会话与交互", () => {
     useImmersiveStore.getState().open();
     render(<PlayerHarness />);
     const slider = screen.getByRole("slider", { name: "播放进度" });
-    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.pointerDown(slider, { pointerId: 1, button: 0, isPrimary: true });
     fireEvent.change(slider, { target: { value: "60" } });
     expect(usePlayerStore.getState().currentTime).toBe(15);
     fireEvent.pointerCancel(slider, { pointerId: 1 });
     expect(slider).toHaveValue("15");
-    fireEvent.pointerDown(slider, { pointerId: 2 });
+    fireEvent.pointerDown(slider, { pointerId: 2, button: 0, isPrimary: true });
     fireEvent.change(slider, { target: { value: "80" } });
     fireEvent.pointerUp(slider, { pointerId: 2 });
     expect(usePlayerStore.getState().currentTime).toBe(80);

@@ -87,6 +87,54 @@
     font-family: var(--serif);
   }
 
+  /* 精密仪器标尺：32px 热区，细线与下方控制区共享左右网格。 */
+  .precision-progress {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    align-items: center;
+    gap: 16px;
+    height: 32px;
+    min-width: 0;
+  }
+  .precision-progress time {
+    font: 11px var(--tw);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink2);
+    white-space: nowrap;
+  }
+  .precision-elapsed { text-align: left; }
+  .precision-duration { text-align: right; }
+  .precision-progress-track { position: relative; min-width: 0; height: 32px; }
+  .precision-progress-track canvas { display: block; width: 100%; height: 32px; pointer-events: none; }
+  .precision-progress-track input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 32px;
+    margin: 0;
+    opacity: 0;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .precision-progress-track input:disabled { cursor: default; }
+  .precision-progress-track:has(input:focus-visible) { outline: 1px solid var(--stamp); outline-offset: 3px; }
+  .precision-progress[data-dragging] input { cursor: ew-resize; }
+  .precision-progress-preview {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    z-index: 2;
+    transform: translateX(-50%);
+    border: 1px solid var(--line);
+    background: var(--paper);
+    padding: 3px 6px;
+    font: 11px var(--tw);
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+    color: var(--ink2);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }

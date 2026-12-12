@@ -1,36 +1,8 @@
 import { useEffect, useRef } from "react";
+import { getRulerTicks, RULER_BASELINE, RULER_HEIGHT, RULER_SIDE_PADDING } from "@/lib/progressRuler";
 import type { Track } from "@/types/track";
 
-/** 播放进度重绘间隔（约 20 fps）。 */
-const ANIMATION_FRAME_MS = 48;
-const BAR_COUNT = 96;
-const SIDE_PADDING = 0;
-const CSS_HEIGHT = 32;
-// 档案风配色：已播=档案棕 (--brown #7a5c3e)，未播=墨色淡 (--ink #2b2722)
-const CYAN = [122, 92, 62] as const;
-const SLATE = [43, 39, 34] as const;
-const CYAN_RGB = CYAN.join(", ");
-const SLATE_RGB = SLATE.join(", ");
-
-function getProgressTicks(barCount: number, h: number) {
-  // 长短刻度表示时间比例，视觉形状不再冒充真实音频波形。
-  return Array.from({ length: barCount }, (_, index) => h * (index % 8 === 0 ? 0.65 : 0.35));
-}
-
-function mixColor(
-  from: readonly [number, number, number],
-  to: readonly [number, number, number],
-  amount: number
-) {
-  const t = Math.max(0, Math.min(1, amount));
-  return from.map((value, index) =>
-    Math.round(value + ((to[index] ?? value) - value) * t)
-  );
-}
-
-/**
- * Canvas 时间刻度进度条，使用已播 / 未播双色渐变。
- */
+/** 共享的精密标尺：刻度保持离散，播放针按播放时钟连续移动。 */
 export function useWaveform(
   canvasRef: React.RefObject<HTMLCanvasElement | null>,
   options: {
@@ -38,188 +10,122 @@ export function useWaveform(
     currentTime: number;
     isPlaying: boolean;
     enabled?: boolean;
+    previewTime?: number | null;
+    dragging?: boolean;
+    previewFromTime?: number;
   }
 ) {
-  const { track, currentTime, isPlaying, enabled = true } = options;
-  const playbackRef = useRef({ currentTime, isPlaying });
-  const reducedMotionRef = useRef(false);
+  const { track, currentTime, isPlaying, enabled = true, previewTime = null, dragging = false, previewFromTime = currentTime } = options;
+  const playbackRef = useRef({ currentTime, isPlaying, updatedAt: performance.now() });
+  const previewRef = useRef({ previewTime, dragging, previewFromTime });
   const scheduleDrawRef = useRef<(() => void) | null>(null);
+  const duration = track?.duration ?? 0;
+  const trackId = track?.id;
 
   useEffect(() => {
-    const wasPlaying = playbackRef.current.isPlaying;
-    playbackRef.current = { currentTime, isPlaying };
-
-    if (!isPlaying || (!wasPlaying && isPlaying) || reducedMotionRef.current) {
-      scheduleDrawRef.current?.();
-    }
-  }, [currentTime, isPlaying]);
+    playbackRef.current = { currentTime, isPlaying, updatedAt: performance.now() };
+    scheduleDrawRef.current?.();
+  }, [currentTime, isPlaying, trackId]);
+  useEffect(() => {
+    previewRef.current = { previewTime, dragging, previewFromTime };
+    scheduleDrawRef.current?.();
+  }, [previewTime, dragging, previewFromTime]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !track || !enabled) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const canvasEl = canvas;
-    const context = ctx;
-    const activeTrack = track;
+    if (!canvas || !trackId || !enabled) return;
+    const context = canvas.getContext("2d");
+    if (!context) return;
     const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-    reducedMotionRef.current = motionQuery.matches;
-
+    const stamp = getComputedStyle(canvas).getPropertyValue("--stamp").trim() || "#b5482a";
     let raf = 0;
-    let cssWidth = 0;
-    let cssHeight = CSS_HEIGHT;
+    let width = 0;
     let dpr = window.devicePixelRatio || 1;
-    let baseline = getProgressTicks(BAR_COUNT, cssHeight);
+    let ticks = getRulerTicks(0);
+    const hasDuration = Number.isFinite(duration) && duration > 0;
 
     const resize = () => {
-      const parent = canvasEl.parentElement;
-      if (!parent) return;
-      const nextDpr = window.devicePixelRatio || 1;
-      const nextCssWidth = Math.max(0, parent.clientWidth - SIDE_PADDING * 2);
-      const nextCssHeight = CSS_HEIGHT;
-      const nextWidth = Math.round(nextCssWidth * nextDpr);
-      const nextHeight = Math.round(nextCssHeight * nextDpr);
-
-      cssWidth = nextCssWidth;
-      cssHeight = nextCssHeight;
-      dpr = nextDpr;
-      baseline = getProgressTicks(BAR_COUNT, cssHeight);
-
-      if (canvasEl.width !== nextWidth) canvasEl.width = nextWidth;
-      if (canvasEl.height !== nextHeight) canvasEl.height = nextHeight;
-      canvasEl.style.width = `${cssWidth}px`;
-      canvasEl.style.height = `${cssHeight}px`;
+      width = canvas.parentElement?.clientWidth ?? 0;
+      dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(RULER_HEIGHT * dpr);
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ticks = getRulerTicks(width);
     };
+    const draw = (now: number) => {
+      raf = 0;
+      if (width <= 0 || document.visibilityState === "hidden") return;
+      if (dpr !== (window.devicePixelRatio || 1)) resize();
+      const playback = playbackRef.current;
+      const preview = previewRef.current;
+      // 在后端事件之间补时；事件中断时最多外推 1 秒，暂停和拖拽立即停止补时。
+      const elapsed = playback.isPlaying && !motionQuery.matches
+        ? Math.min(1, Math.max(0, now - playback.updatedAt) / 1000) : 0;
+      const time = Number.isFinite(playback.currentTime) ? playback.currentTime + elapsed : 0;
+      const usableWidth = Math.max(0, width - RULER_SIDE_PADDING * 2);
+      const xAtTime = (seconds: number) => RULER_SIDE_PADDING + (hasDuration ? Math.max(0, Math.min(1, seconds / duration)) : 0) * usableWidth;
+      const playheadX = xAtTime(time);
+      const previewX = preview.previewTime === null ? null : xAtTime(preview.previewTime);
+      const fromX = xAtTime(preview.previewFromTime);
+      const pixelY = Math.round(RULER_BASELINE * dpr) / dpr;
 
-    let lastDrawAt = 0;
-
-    function draw(time = 0) {
-      if (cssWidth <= 0 || document.visibilityState === "hidden") {
-        raf = 0;
-        return;
+      context.clearRect(0, 0, width, RULER_HEIGHT);
+      context.fillStyle = "rgba(43, 39, 34, 0.12)";
+      context.fillRect(0, pixelY, width, 1 / dpr);
+      for (const tick of ticks) {
+        const played = hasDuration && tick.x <= playheadX;
+        const inPreview = previewX !== null && tick.x >= Math.min(fromX, previewX) && tick.x <= Math.max(fromX, previewX);
+        context.fillStyle = inPreview ? (played ? "#6b5e50" : "#b5a99a")
+          : played ? (tick.major ? "#6b5e50" : "#8e7f6e")
+          : tick.major ? "rgba(43, 39, 34, 0.30)" : "#d9d3c7";
+        const tickWidth = tick.major ? 1.5 : 1;
+        const x = Math.round((tick.x - tickWidth / 2) * dpr) / dpr;
+        context.fillRect(x, pixelY - tick.height, tickWidth, tick.height);
       }
-      // 播放进度按 20 fps 重绘；拖拽等主动触发的绘制不受节流影响。
-      if (time - lastDrawAt < ANIMATION_FRAME_MS) {
-        raf = requestAnimationFrame(draw);
-        return;
-      }
-      lastDrawAt = time;
-
-      context.clearRect(0, 0, cssWidth, cssHeight);
-
-      const hasDuration = activeTrack.duration > 0;
-      const { currentTime: latestTime } =
-        playbackRef.current;
-      const ratio = hasDuration
-        ? Math.max(0, Math.min(1, latestTime / activeTrack.duration))
-        : 0;
-      const barWidth = cssWidth / BAR_COUNT;
-      const fadeStart = ratio - 0.014;
-      const fadeEnd = ratio + 0.038;
-
-      if (!hasDuration) {
-        context.fillStyle = `rgba(${CYAN_RGB}, 0.13)`;
-      } else {
-        const colorAt = (barRatio: number) => {
-          if (barRatio <= fadeStart) {
-            return `rgba(${CYAN_RGB}, ${(0.68 + barRatio * 0.22).toFixed(3)})`;
-          }
-          if (barRatio >= fadeEnd) {
-            return `rgba(${SLATE_RGB}, 0.18)`;
-          }
-          const fade = (barRatio - fadeStart) / (fadeEnd - fadeStart);
-          const [r, g, b] = mixColor(CYAN, SLATE, fade);
-          const alpha = 0.66 + (0.18 - 0.66) * fade;
-          return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
-        };
-        const gradient = context.createLinearGradient(0, 0, cssWidth, 0);
-        gradient.addColorStop(0, colorAt(0));
-        if (fadeStart > 0 && fadeStart < 1) gradient.addColorStop(fadeStart, colorAt(fadeStart));
-        if (fadeEnd > 0 && fadeEnd < 1) gradient.addColorStop(fadeEnd, colorAt(fadeEnd));
-        gradient.addColorStop(1, colorAt(1));
-        context.fillStyle = gradient;
-      }
-
-      const radius = 2;
-      const w = Math.max(2, barWidth - 3);
-      const ctxWithRound = context as CanvasRenderingContext2D & {
-        roundRect?: (
-          x: number,
-          y: number,
-          w: number,
-          h: number,
-          r: number
-        ) => void;
-      };
-      const hasRoundRect = typeof ctxWithRound.roundRect === "function";
-
-      context.beginPath();
-      for (let i = 0; i < BAR_COUNT; i++) {
-        const baseValue = baseline[i] ?? 0;
-        const barH = Math.max(3, Math.min(cssHeight, baseValue));
-
-        const x = i * barWidth;
-        const y = (cssHeight - barH) / 2;
-        const xx = x + 1.5;
-        if (hasRoundRect) {
-          ctxWithRound.roundRect!(xx, y, w, barH, radius);
-        } else {
-          context.rect(xx, y, w, barH);
+      if (hasDuration) {
+        if (previewX !== null && !preview.dragging) {
+          context.strokeStyle = stamp;
+          context.globalAlpha = 0.42;
+          context.lineWidth = 1;
+          context.setLineDash([2, 2]);
+          context.beginPath();
+          context.moveTo(previewX, 6);
+          context.lineTo(previewX, 29);
+          context.stroke();
+          context.setLineDash([]);
+          context.globalAlpha = 1;
         }
+        context.fillStyle = stamp;
+        // 亚像素坐标连续移动，绝不按刻度格吸附。
+        context.fillRect(playheadX - 0.75, 8, 1.5, 20);
+        context.beginPath();
+        context.arc(playheadX, 8, preview.dragging ? 2 : 1.5, 0, Math.PI * 2);
+        context.fill();
       }
-      context.fill();
-
-      if (playbackRef.current.isPlaying && !reducedMotionRef.current) {
-        raf = requestAnimationFrame(draw);
-      } else {
-        raf = 0;
-      }
-    }
-
+      if (playback.isPlaying && !motionQuery.matches) raf = requestAnimationFrame(draw);
+    };
     const scheduleDraw = () => {
-      lastDrawAt = 0;
       cancelAnimationFrame(raf);
       raf = document.visibilityState === "hidden" ? 0 : requestAnimationFrame(draw);
     };
-
-    const onMotionChange = () => {
-      reducedMotionRef.current = motionQuery.matches;
-      scheduleDraw();
-    };
-
-    const handleResize = () => {
-      resize();
-      scheduleDraw();
-    };
-
+    const handleResize = () => { resize(); scheduleDraw(); };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(handleResize);
+    if (canvas.parentElement) observer?.observe(canvas.parentElement);
     resize();
-    window.addEventListener("resize", handleResize);
-    document.addEventListener("visibilitychange", scheduleDraw);
-    motionQuery.addEventListener("change", onMotionChange);
-    const parentElement = canvasEl.parentElement;
-    const resizeObserver =
-      typeof ResizeObserver === "undefined" || !parentElement
-        ? null
-        : new ResizeObserver(handleResize);
-
-    if (resizeObserver && parentElement) {
-      resizeObserver.observe(parentElement);
-    }
     scheduleDrawRef.current = scheduleDraw;
     scheduleDraw();
-
+    window.addEventListener("resize", handleResize);
+    document.addEventListener("visibilitychange", scheduleDraw);
+    motionQuery.addEventListener("change", scheduleDraw);
     return () => {
       cancelAnimationFrame(raf);
+      observer?.disconnect();
       window.removeEventListener("resize", handleResize);
       document.removeEventListener("visibilitychange", scheduleDraw);
-      motionQuery.removeEventListener("change", onMotionChange);
-      resizeObserver?.disconnect();
-      if (scheduleDrawRef.current === scheduleDraw) {
-        scheduleDrawRef.current = null;
-      }
+      motionQuery.removeEventListener("change", scheduleDraw);
+      if (scheduleDrawRef.current === scheduleDraw) scheduleDrawRef.current = null;
     };
-  }, [canvasRef, track, enabled]);
+  }, [canvasRef, trackId, duration, enabled]);
 }
 
-export const WAVEFORM_SIDE_PADDING = SIDE_PADDING;
+export const WAVEFORM_SIDE_PADDING = RULER_SIDE_PADDING;
