@@ -1,4 +1,5 @@
 import { invoke, normalizeIpcError } from "@/lib/tauri";
+import { trackById, trackIndexById } from "@/lib/trackIndex";
 import type { Track } from "@/types/track";
 import type { PlaybackQueuePreview, PlayScope, PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 
@@ -24,12 +25,10 @@ export function playbackQueueTracks(
   const { playlist, playScope } = state;
   if (!playScope) return playlist;
   if (!scopeMemo || scopeMemo.playlist !== playlist || scopeMemo.scope !== playScope) {
-    const byId = new Map<string, Track>();
-    for (const track of playlist) if (!byId.has(track.id)) byId.set(track.id, track);
     const ids = new Set<string>();
     const tracks: Track[] = [];
     for (const id of playScope.trackIds) {
-      const track = byId.get(id);
+      const track = trackById(playlist, id);
       if (!track || ids.has(id)) continue;
       ids.add(id);
       tracks.push(track);
@@ -47,7 +46,7 @@ export function playbackQueueTracks(
 function queueIndex(state: PlayerStore, queue: Track[]) {
   if (queue === state.playlist) return state.currentTrackIndex;
   const currentId = state.playlist[state.currentTrackIndex]?.id;
-  return Math.max(0, queue.findIndex((track) => track.id === currentId));
+  return currentId ? trackIndexById(queue).get(currentId) ?? 0 : 0;
 }
 
 function sameQueueState(a: PlayerStore, b: PlayerStore) {

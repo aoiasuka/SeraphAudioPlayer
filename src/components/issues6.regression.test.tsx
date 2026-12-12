@@ -181,6 +181,17 @@ describe("音频信息卡片的输出链路", () => {
     useEqStore.setState({ enabled: false });
   });
 
+  it("按实际输出采样率折算缺帧时长，显示增益与超满幅帧数", () => {
+    usePlayerStore.setState({ outputFormat: format, outputLatency: 0.012,
+      outputStats: { underruns: 2, missingFrames: 480, overPeakFrames: 3, gain: 0.5 } });
+    render(<AudioInfoCard />);
+    fireEvent.click(screen.getByText("播放诊断 · 欠载 2 次"));
+    expect(screen.getByText("480 帧 · 10.00 ms")).toBeInTheDocument();
+    expect(screen.getByText("3 帧")).toBeInTheDocument();
+    expect(screen.getByText("-6.0 dB")).toBeInTheDocument();
+    expect(screen.getByText(/延迟 约 12 ms/)).toBeInTheDocument();
+  });
+
   it("显示当前曲目的输出格式与处理环节", () => {
     usePlayerStore.setState({ outputFormat: format });
     render(<AudioInfoCard />);

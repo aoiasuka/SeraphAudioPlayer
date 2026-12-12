@@ -7,7 +7,7 @@ import { bumpPlayEpoch, currentPlayEpoch } from "./playEpoch";
 import { playbackQueueTracks, syncPlaybackModes, syncPlaybackQueue } from "./queueSync";
 import type { PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 import { isTauriRuntime, normalizeIpcError } from "@/lib/tauri";
-import { trackById } from "@/lib/trackIndex";
+import { trackById, trackIndexById } from "@/lib/trackIndex";
 import { volumeToGain } from "@/lib/volume";
 
 // 审2-R2：代际计数迁至 ./playEpoch（避免与 outputActions 循环导入），此处重新导出保持既有导入兼容
@@ -110,7 +110,7 @@ export function createPlaybackActions(
     const currentId = playlist[currentTrackIndex]?.id;
     const next = resolveNextIndex(
       queue,
-      queue === playlist ? currentTrackIndex : queue.findIndex((item) => item.id === currentId),
+      queue === playlist ? currentTrackIndex : trackIndexById(queue).get(currentId ?? "") ?? -1,
       shuffleMode,
       recentTrackIds
     );
@@ -125,7 +125,7 @@ export function createPlaybackActions(
     }
     const next = get().nextTrackPreview();
     if (!next) return;
-    const index = get().playlist.findIndex((track) => track.id === next.id);
+    const index = trackIndexById(get().playlist).get(next.id) ?? -1;
     if (index < 0) return;
     get().loadTrack(index);
   },

@@ -6,12 +6,17 @@ pub(super) struct RenderState {
     pub(super) observed_generation: u32,
     /// F-1：当前增益，每帧向目标增益（volume 或 0）以固定步长逼近。
     pub(super) gain: f32,
+    // 收到本代第一帧才开始统计。连续缺帧跨回调只算一次。
+    started: bool,
+    starved: bool,
 }
 
 impl RenderState {
     pub(super) fn new(observed_generation: u32) -> Self {
         Self {
             observed_generation,
+            started: false,
+            starved: false,
             gain: 0.0, // 起播从 0 ramp-in
         }
     }
@@ -287,6 +292,11 @@ pub(super) fn render_output<T>(
     mut write_sample: impl FnMut(&mut T, f32),
 ) {
     let silenced = shared.stopped.load(Ordering::Acquire) || shared.paused.load(Ordering::Acquire);
+    if silenced {
+        state.starved = false;
+        state.started = false;
+        shared.output_starved.store(false, Ordering::Release);
+    }
     // 已经 ramp 到 0：纯静音快路径，不消费样本（暂停期间保住缓冲与进度）。
     if silenced && state.gain <= 0.0 {
         for sample in data {
@@ -309,6 +319,9 @@ pub(super) fn render_output<T>(
     let current_generation = shared.buffer_generation();
     if current_generation != state.observed_generation {
         state.observed_generation = current_generation;
+        state.gain = 0.0;
+        state.started = false;
+        state.starved = false;
     }
     // F-11：seek 后的陈旧代样本批量丢弃；有丢弃说明发生了硬切，新数据从 0 ramp-in。
     if discard_stale_samples(consumer, state.observed_generation) {
@@ -317,6 +330,9 @@ pub(super) fn render_output<T>(
 
     let mut consumed = 0_usize;
     let mut missing_frames = 0_usize;
+    let mut underruns = 0_u64;
+    let mut lost = 0_u64;
+    let mut over_peak = 0_u64;
     for frame in data.chunks_mut(channels) {
         // 淡出完成后停止消费，保留暂停位置。
         if silenced && state.gain <= 0.0 {
@@ -332,6 +348,16 @@ pub(super) fn render_output<T>(
         if consumer.slots() < channels {
             if !silenced {
                 missing_frames += 1;
+                if state.started
+                    && !shared.decode_complete.load(Ordering::Acquire)
+                    && shared.buffer_generation() == state.observed_generation
+                {
+                    underruns += u64::from(!state.starved);
+                    state.starved = true;
+                    lost += 1;
+                } else {
+                    state.starved = false;
+                }
                 // AUD-09：缺样期间增益归零，数据恢复后自然走 5 ms 淡入。
                 // 此前增益在输出静音时继续爬到目标音量，解码跟不上导致的短暂断流结束后，
                 // 波形从静音直接跳到满幅，可能有一声爆音。
@@ -342,6 +368,9 @@ pub(super) fn render_output<T>(
             }
             continue;
         }
+        state.started = !silenced;
+        state.starved = false;
+        let mut exceeds_full_scale = false;
         for sample in frame.iter_mut() {
             let value = loop {
                 match consumer.pop() {
@@ -365,19 +394,32 @@ pub(super) fn render_output<T>(
                     Err(_) => break 0.0,
                 }
             };
-            write_sample(sample, value * state.gain);
+            let level = value * state.gain;
+            exceeds_full_scale |= level.abs() > 1.0;
+            write_sample(sample, level);
             // AUD-10：可视化 tap 取乘音量之前的样本。响度（LUFS / LRA）、峰值、频谱反映的是
             // 曲目本身，不随音量滑块变化——此前把音量从 100% 拉到 50%，积分响度会掉约 6 LU。
             if let Some(writer) = spectrum_writer.as_mut() {
                 writer.push(value);
             }
         }
+        over_peak += u64::from(exceeds_full_scale);
         consumed += channels;
     }
 
+    // 统计在回调内局部累加，每个计数器每次回调至多一次原子更新。
+    if lost > 0 {
+        shared.underruns.fetch_add(underruns, Ordering::Relaxed);
+        shared.missing_frames.fetch_add(lost, Ordering::Relaxed);
+    }
+    if over_peak > 0 {
+        shared
+            .over_peak_frames
+            .fetch_add(over_peak, Ordering::Relaxed);
+    }
     shared
         .output_starved
-        .store(missing_frames > 0 && !silenced, Ordering::Release);
+        .store(state.starved, Ordering::Release);
     let frames = consumed / channels;
     shared.spectrum.record_missing_output(missing_frames);
     if frames > 0 {

@@ -417,6 +417,73 @@ fn push_frames(producer: &mut rtrb::Producer<QueuedSample>, frames: usize, value
     }
 }
 
+#[test]
+fn output_stats_count_consecutive_gaps_per_stream_and_exclude_expected_silence() {
+    let shared = PlaybackShared::new(48_000, 2, 1.0, SpectrumTap::new());
+    let (mut producer, mut consumer) = RingBuffer::new(4096);
+    let mut render = RenderState::new(0);
+    let mut output = [0.0; 16];
+    let mut play = || render_output_f32(&mut output, &shared, &mut consumer, &mut render);
+    play(); // 起播
+    push_frames(&mut producer, 8, 0.5);
+    play(); // 4 帧缺失
+    play(); // 另缺 8 帧，同一段
+    assert_eq!(shared.output_stats().underruns, 1);
+    assert_eq!(shared.output_stats().missing_frames, 12);
+    push_frames(&mut producer, 14, 0.5);
+    play();
+    assert_eq!(shared.output_stats().underruns, 2);
+    assert_eq!(shared.output_stats().missing_frames, 13);
+    shared.paused.store(true, Ordering::Release);
+    play();
+    shared.paused.store(false, Ordering::Release);
+    play();
+    push_frames(&mut producer, 16, 0.5);
+    play();
+    shared.next_buffer_generation();
+    play(); // 等待跳转后第一帧
+    for _ in 0..8 {
+        producer
+            .push(QueuedSample {
+                generation: 1,
+                value: 0.5,
+            })
+            .unwrap();
+    }
+    shared.decode_complete.store(true, Ordering::Release);
+    play();
+    assert_eq!(shared.output_stats().missing_frames, 13);
+    assert!(!shared.output_starved.load(Ordering::Acquire));
+}
+
+#[test]
+fn over_peak_is_measured_per_frame_after_gain() {
+    let shared = PlaybackShared::new(48_000, 2, 1.0, SpectrumTap::new());
+    let (mut producer, mut consumer) = RingBuffer::new(4096);
+    let mut render = RenderState::new(0);
+    render.gain = 1.0;
+    push_frames(&mut producer, 6, -1.1);
+    push_frames(&mut producer, 2, 1.0);
+    render_output_f32(&mut [0.0; 8], &shared, &mut consumer, &mut render);
+    assert_eq!(shared.output_stats().over_peak_frames, 3);
+    shared.set_volume(0.5);
+    render.gain = 0.5;
+    push_frames(&mut producer, 8, 1.1);
+    render_output_f32(&mut [0.0; 8], &shared, &mut consumer, &mut render);
+    assert_eq!(shared.output_stats().over_peak_frames, 3);
+}
+
+#[test]
+fn shared_tail_includes_callback_and_is_bounded_without_double_draining_exclusive() {
+    let shared = PlaybackShared::new(48_000, 2, 1.0, SpectrumTap::new());
+    shared.set_output_latency_seconds(0.02);
+    assert_eq!(shared.shared_tail_wait(), Duration::ZERO);
+    shared.shared_callback_frames.store(480, Ordering::Release);
+    assert_eq!(shared.shared_tail_wait(), Duration::from_millis(30));
+    shared.set_output_latency_seconds(10.0);
+    assert_eq!(shared.shared_tail_wait(), Duration::from_millis(300));
+}
+
 /// AUD-09：缺样（解码跟不上）之后恢复出声必须从 0 淡入，不能从满幅硬切回来。
 #[test]
 fn aud_09_output_fades_in_after_underrun() {

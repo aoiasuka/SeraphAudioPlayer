@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lyricDocument } from "@/lib/lyrics/document";
-import { filterAndSortTracks, isStreamingTrack } from "./trackFilters";
+import { filterAndSortTracks, groupLibrary, isStreamingTrack } from "./trackFilters";
 import type { Track } from "@/types/track";
 
 function makeTrack(overrides: Partial<Track> & { id: string }): Track {
@@ -29,6 +29,16 @@ const TRACKS: Track[] = [
 ];
 
 describe("filterAndSortTracks", () => {
+  it("切页复用本地曲库分组和标题排序，曲库变更后重新分组", () => {
+    const tracks = [...TRACKS, makeTrack({ id: "bilibili-video" })];
+    const { local, streaming } = groupLibrary(tracks);
+    expect(local).toEqual(TRACKS);
+    expect(streaming.map((track) => track.id)).toEqual(["bilibili-video"]);
+    const sorted = filterAndSortTracks(local, "", "title");
+    expect(filterAndSortTracks(groupLibrary(tracks).local, "", "title")).toBe(sorted);
+    expect(groupLibrary(tracks.slice(1)).local).toEqual(TRACKS.slice(1));
+  });
+
   it("连续查询复用排序，替换曲目后更新排序与检索字段", () => {
     const tracks = [makeTrack({ id: "a", title: "Song 10" }), makeTrack({ id: "b", title: "Song 2" })];
     const sorted = filterAndSortTracks(tracks, "", "title");

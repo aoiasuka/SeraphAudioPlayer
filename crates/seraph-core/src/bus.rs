@@ -73,6 +73,7 @@ mod tests {
             seconds,
             total: 100.0,
             output_latency: 0.0,
+            output_stats: None,
         }
     }
 

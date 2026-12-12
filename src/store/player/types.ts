@@ -1,4 +1,4 @@
-import type { OutputFormatInfo } from "@/lib/outputChain";
+import type { OutputFormatInfo, OutputStats } from "@/lib/outputChain";
 import type {
   DeleteTracksResult,
   DriverKind,
@@ -237,6 +237,7 @@ export interface PlayerStore {
   outputLatency: number;
   /** 本次播放实际打开的输出格式（引擎 output_format 事件）；右侧信号链显示用。不持久化。 */
   outputFormat: OutputFormatInfo | null;
+  outputStats: OutputStats | null;
   volume: number;
   isMuted: boolean;
   previousVolume: number;

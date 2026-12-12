@@ -1,6 +1,15 @@
 use crate::types::TrackId;
 use serde::{Deserialize, Serialize};
 
+/// 当前输出流的累计统计，切换输出流时归零。帧数按输出采样率计。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct OutputStats {
+    pub underruns: u64,
+    pub missing_frames: u64,
+    pub over_peak_frames: u64,
+    pub gain: f32,
+}
+
 /// 全局播放器事件。
 ///
 /// 由音频引擎线程产生，通过 [`crate::EventBus`] 广播给所有订阅者，
@@ -29,6 +38,8 @@ pub enum PlayerEvent {
         /// 歌词定位用 `seconds - output_latency`；旧载荷缺省为 0。
         #[serde(default)]
         output_latency: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_stats: Option<OutputStats>,
     },
     /// 本次播放实际打开的输出格式，建流成功后发布一次（界面的信号链显示用）。
     ///
@@ -105,10 +116,17 @@ mod tests {
             seconds: 12.5,
             total: 180.0,
             output_latency: 0.125,
+            output_stats: Some(OutputStats {
+                underruns: 1,
+                missing_frames: 48,
+                over_peak_frames: 3,
+                gain: 0.5,
+            }),
         };
         let json = serde_json::to_value(&event).expect("serialize");
         assert_eq!(json["type"], "progress");
         assert_eq!(json["output_latency"], 0.125);
+        assert_eq!(json["output_stats"]["missing_frames"], 48);
 
         // 没有该字段的旧载荷仍可反序列化，延迟按 0 处理
         let legacy: PlayerEvent =

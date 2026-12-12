@@ -14,7 +14,7 @@ use cpal::{
 };
 use parking_lot::Mutex;
 use rtrb::{Consumer, Producer, RingBuffer};
-use seraph_core::{EventBus, PlayerEvent};
+use seraph_core::{event::OutputStats, EventBus, PlayerEvent};
 use seraph_decoder::{is_dsd_file, open_decoder, Decoder, StreamInfo};
 use seraph_dsp::{DspProcessor, DspSettings, StatefulSincResampler};
 use std::{
@@ -361,6 +361,11 @@ struct SeekRequest {
 }
 
 struct PlaybackShared {
+    underruns: AtomicU64,
+    missing_frames: AtomicU64,
+    over_peak_frames: AtomicU64,
+    // 共享模式下末次回调的长度。独占模式由 WASAPI 渲染线程自行排空。
+    shared_callback_frames: AtomicU64,
     output_starved: AtomicBool,
     reported_buffering: AtomicBool,
     decode_complete: AtomicBool,
@@ -818,6 +823,7 @@ impl PlaybackEngine {
             seconds,
             total: session.duration_seconds,
             output_latency: session.shared.output_latency_seconds(),
+            output_stats: Some(session.shared.output_stats()),
         });
         Ok(())
     }
@@ -994,6 +1000,10 @@ impl PlaybackShared {
             .saturating_mul(seconds)
             .min(MAX_RING_BUFFER_SAMPLES);
         Self {
+            underruns: AtomicU64::new(0),
+            missing_frames: AtomicU64::new(0),
+            over_peak_frames: AtomicU64::new(0),
+            shared_callback_frames: AtomicU64::new(0),
             output_starved: AtomicBool::new(false),
             reported_buffering: AtomicBool::new(false),
             decode_complete: AtomicBool::new(false),
@@ -1018,6 +1028,26 @@ impl PlaybackShared {
     fn set_volume(&self, volume: f32) {
         self.volume_bits
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn output_stats(&self) -> OutputStats {
+        OutputStats {
+            underruns: self.underruns.load(Ordering::Relaxed),
+            missing_frames: self.missing_frames.load(Ordering::Relaxed),
+            over_peak_frames: self.over_peak_frames.load(Ordering::Relaxed),
+            gain: self.volume(),
+        }
+    }
+
+    fn shared_tail_wait(&self) -> Duration {
+        let frames = self.shared_callback_frames.load(Ordering::Acquire);
+        if frames == 0 {
+            return Duration::ZERO;
+        }
+        // CPAL 时间戳对应回调的第一帧，最后一帧还需一个回调周期。限制异常驱动值。
+        let seconds =
+            self.output_latency_seconds() + frames as f64 / f64::from(self.output_rate.max(1));
+        Duration::from_secs_f64(seconds.min(0.3))
     }
 
     fn output_latency_seconds(&self) -> f64 {
@@ -1072,7 +1102,10 @@ fn report_render_failure(event_bus: &EventBus, shared: &PlaybackShared, err: &Ba
 
 /// 共享模式输出延迟：cpal 给出的 `playback − callback`（本次回调写入的音频预计何时发声）。
 /// 每次回调刷新一次，Progress 事件读取最近值；时间戳倒挂（None）时保持上一次的值。
-fn record_output_latency(shared: &PlaybackShared, info: &cpal::OutputCallbackInfo) {
+fn record_output_latency(shared: &PlaybackShared, info: &cpal::OutputCallbackInfo, samples: usize) {
+    shared
+        .shared_callback_frames
+        .store((samples / shared.output_channels) as u64, Ordering::Release);
     let timestamp = info.timestamp();
     if let Some(latency) = timestamp.playback.duration_since(&timestamp.callback) {
         shared.set_output_latency_seconds(latency.as_secs_f64());
@@ -1135,6 +1168,7 @@ fn spawn_decode_worker(input: DecodeWorkerInput) -> Result<JoinHandle<()>> {
                     seconds: info.duration_seconds,
                     total: info.duration_seconds,
                     output_latency: shared.output_latency_seconds(),
+                    output_stats: Some(shared.output_stats()),
                 });
                 event_bus.publish(PlayerEvent::PlaybackEnded {
                     track_id: track_id.clone(),
@@ -1378,7 +1412,8 @@ fn run_decode_worker(
         }
 
         shared.decode_complete.store(true, Ordering::Release);
-        // ---- EOF 后 drain：等 ring 被 render 消费完才声明真正结束 ----
+        // 共享流回调取走最后一帧时，设备可能尚未播放。等到预计播完再允许自动切歌销毁流。
+        let mut tail_deadline = None;
         // 注意：paused 时不 break（旧 bug #5：暂停 EOF 会把 ring 剩余样本吞掉），
         // 等用户 resume 或 stop 再前进。drain 期间命中 seek 请求则回主循环（H-3）。
         loop {
@@ -1390,7 +1425,11 @@ fn run_decode_worker(
                 continue 'session;
             }
             if producer.slots() >= shared.max_buffer_samples {
-                return Ok(());
+                let now = Instant::now();
+                let deadline = tail_deadline.get_or_insert_with(|| now + shared.shared_tail_wait());
+                if now >= *deadline && !shared.paused.load(Ordering::Acquire) {
+                    return Ok(());
+                }
             }
             publish_progress_if_due(
                 track_id,
@@ -1452,6 +1491,7 @@ fn push_samples(
 struct ProgressTracker {
     last_publish: Instant,
     last_frames: u64,
+    last_stats: Option<OutputStats>,
 }
 
 impl ProgressTracker {
@@ -1459,6 +1499,7 @@ impl ProgressTracker {
         Self {
             last_publish: Instant::now(),
             last_frames: u64::MAX,
+            last_stats: None,
         }
     }
 }
@@ -1486,12 +1527,14 @@ fn publish_progress_if_due(
     }
 
     let frames = shared.frame_position.load(Ordering::Relaxed);
-    if frames == tracker.last_frames {
+    let stats = shared.output_stats();
+    if frames == tracker.last_frames && tracker.last_stats == Some(stats) {
         return;
     }
 
     tracker.last_publish = Instant::now();
     tracker.last_frames = frames;
+    tracker.last_stats = Some(stats);
     let progress = shared.progress_seconds();
     event_bus.publish(PlayerEvent::Progress {
         track_id: track_id.to_string(),
@@ -1504,6 +1547,7 @@ fn publish_progress_if_due(
         },
         total: total_seconds,
         output_latency: shared.output_latency_seconds(),
+        output_stats: Some(stats),
     });
 }
 

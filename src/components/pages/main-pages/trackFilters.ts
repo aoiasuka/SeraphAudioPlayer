@@ -16,6 +16,21 @@ export function isLocalTrack(track: Track) {
   return !isStreamingTrack(track);
 }
 
+// 页面会在切换视图时卸载。按不可变曲库缓存分组，返回时仍可命中排序缓存。
+const libraryGroups = new WeakMap<Track[], { local: Track[]; streaming: Track[] }>();
+
+export function groupLibrary(tracks: Track[]) {
+  let groups = libraryGroups.get(tracks);
+  if (!groups) {
+    groups = { local: [], streaming: [] };
+    for (const track of tracks) {
+      (isStreamingTrack(track) ? groups.streaming : groups.local).push(track);
+    }
+    libraryGroups.set(tracks, groups);
+  }
+  return groups;
+}
+
 export type TrackSortKey = "default" | "title" | "artist" | "album" | "duration";
 
 export const TRACK_SORT_OPTIONS: { value: TrackSortKey; label: string }[] = [
@@ -36,13 +51,15 @@ const searchFields = new WeakMap<Track, string[]>();
 const sortedLists = new WeakMap<Track[], Map<TrackSortKey, Track[]>>();
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-function matchesQuery(track: Track, needle: string) {
+const orderedFields = new WeakMap<Track[], string[][]>();
+
+function fieldsForTrack(track: Track) {
   let fields = searchFields.get(track);
   if (!fields) {
     fields = [track.title.toLowerCase(), track.artist.toLowerCase(), track.album.toLowerCase()];
     searchFields.set(track, fields);
   }
-  return fields.some((field) => field.includes(needle));
+  return fields;
 }
 
 /**
@@ -73,7 +90,14 @@ export function filterAndSortTracks(
       cached.set(sortKey, ordered);
     }
   }
-  return needle ? ordered.filter((track) => matchesQuery(track, needle)) : ordered;
+  if (!needle) return ordered;
+  // 每种顺序只建立一次对应关系，键入搜索词时直接按下标取字段。
+  let fields = orderedFields.get(ordered);
+  if (!fields) {
+    fields = ordered.map(fieldsForTrack);
+    orderedFields.set(ordered, fields);
+  }
+  return ordered.filter((_, index) => fields[index]!.some((field) => field.includes(needle)));
 }
 
 /**
@@ -86,8 +110,6 @@ export function sortLikedTracks(
   likedAt: Record<string, number>
 ): Track[] {
   return playlist
-    .map((track, index) => ({ track, index, at: likedAt[track.id] ?? 0 }))
-    .filter(({ track }) => liked[track.id])
-    .sort((a, b) => b.at - a.at || a.index - b.index)
-    .map(({ track }) => track);
+    .filter((track) => liked[track.id])
+    .sort((a, b) => (likedAt[b.id] ?? 0) - (likedAt[a.id] ?? 0));
 }

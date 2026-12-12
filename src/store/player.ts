@@ -187,6 +187,7 @@ export const usePlayerStore = create<PlayerStore>()(
         currentTime: 0,
         outputLatency: 0,
         outputFormat: null,
+        outputStats: null,
         volume: 0.7,
         isMuted: false,
         previousVolume: 0.7,

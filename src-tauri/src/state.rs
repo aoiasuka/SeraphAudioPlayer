@@ -317,6 +317,7 @@ impl AppState {
             seconds: 0.0,
             total: track.duration as f64,
             output_latency: 0.0,
+            output_stats: None,
         });
         if should_play {
             let result = self

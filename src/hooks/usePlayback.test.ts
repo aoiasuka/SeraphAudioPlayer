@@ -213,6 +213,24 @@ describe("切歌时的歌词时间轴", () => {
     expect(usePlayerStore.getState().currentTime).toBe(0.3);
   });
 
+  it("播放诊断忽略旧曲目和无效数据，重新建流归零", () => {
+    renderHook(usePlayback);
+    const format = { type: "output_format", track_id: "a", mode: "shared",
+      source_rate: 44100, source_channels: 2, output_rate: 48000, output_channels: 2, output_bits: 32 };
+    const stats = { underruns: 2, missing_frames: 480, over_peak_frames: 1, gain: 0.5 };
+    emit(format);
+    emit({ type: "progress", track_id: "a", seconds: 1, output_stats: stats });
+    const snapshot = usePlayerStore.getState().outputStats;
+    expect(snapshot).toEqual({ underruns: 2, missingFrames: 480, overPeakFrames: 1, gain: 0.5 });
+    emit({ type: "progress", track_id: "b", seconds: 2, output_stats: { ...stats, underruns: 3 } });
+    emit({ type: "progress", track_id: "a", seconds: 3, output_stats: { ...stats, missing_frames: -1 } });
+    expect(usePlayerStore.getState().outputStats).toBe(snapshot);
+    emit(format);
+    expect(usePlayerStore.getState().outputStats).toBeNull();
+    emit({ type: "track_changed", track_id: "b" });
+    expect(usePlayerStore.getState().outputFormat).toBeNull();
+  });
+
   it("进度事件携带的输出延迟写入 store，缺省时沿用上一次的值", () => {
     renderHook(usePlayback);
     emit({ type: "track_changed", track_id: "b" });

@@ -151,7 +151,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [f32], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_f32(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,
@@ -162,7 +162,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [i16], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_i16(data, &shared, &mut consumer, &mut state, &mut dither)
                 },
                 err_fn,
@@ -173,7 +173,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [u16], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_u16(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,
@@ -184,7 +184,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [f64], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_f64(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,
@@ -195,7 +195,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [i8], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_i8(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,
@@ -206,7 +206,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [u8], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_u8(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,
@@ -217,7 +217,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [i32], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_i32(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,
@@ -228,7 +228,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [u32], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_u32(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,
@@ -239,7 +239,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [i64], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_i64(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,
@@ -250,7 +250,7 @@ pub(super) fn build_output_stream(
             .build_output_stream(
                 config,
                 move |data: &mut [u64], info| {
-                    record_output_latency(&shared, info);
+                    record_output_latency(&shared, info, data.len());
                     render_output_u64(data, &shared, &mut consumer, &mut state)
                 },
                 err_fn,

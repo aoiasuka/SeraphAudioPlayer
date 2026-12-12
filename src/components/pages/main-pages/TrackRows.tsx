@@ -65,7 +65,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
     [displayTracks, scopeName, stateKey]
   );
   const displayIds = useMemo(() => new Set(displayTracks.map((track) => track.id)), [displayTracks]);
-  const selectedTracks = useMemo(() => displayTracks.filter((track) => selectedIds.has(track.id)), [displayTracks, selectedIds]);
+  const selectedTracks = useMemo(() => selectedIds.size ? displayTracks.filter((track) => selectedIds.has(track.id)) : [], [displayTracks, selectedIds]);
   const allSelected = displayTracks.length > 0 && selectedTracks.length === displayTracks.length;
   const isFiltering = query !== deferredQuery;
   const deleteScope = query.trim() ? `${scopeName} · 搜索「${query.trim()}」的结果` : scopeName;
@@ -91,7 +91,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
   };
   const trackIndexById = useMemo(() => sharedTrackIndexById(playlist), [playlist]);
   const trackToAdd = useMemo(
-    () =>
+    () => !trackToAddId ? null :
       tracks.find((track) => track.id === trackToAddId) ??
       playlist.find((track) => track.id === trackToAddId) ??
       null,

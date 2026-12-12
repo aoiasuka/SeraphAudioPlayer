@@ -1,6 +1,6 @@
 import { ImagePlus, Loader2 } from "lucide-react";
 import { useState } from "react";
-import { describeOutputChain, isDsdPath } from "@/lib/outputChain";
+import { describeOutputChain, formatKiloHertz, isDsdPath, type OutputFormatInfo } from "@/lib/outputChain";
 import { cn } from "@/lib/utils";
 import { useEqStore } from "@/store/eq";
 import { usePlayerStore } from "@/store/player";
@@ -35,6 +35,29 @@ function SpecRows({ rows }: { rows: Row[] }) {
         );
       })}
     </div>
+  );
+}
+
+function OutputDiagnostics({ format }: { format: OutputFormatInfo }) {
+  const stats = usePlayerStore((s) => s.outputStats);
+  const latencyMs = usePlayerStore((s) => Math.round(s.outputLatency * 1000));
+  const bits = format.sourceBits ? `${format.sourceBits}-bit` : "位深未知";
+  const warning = stats && (stats.underruns > 0 || stats.overPeakFrames > 0);
+  return (
+    <details className="mt-1 text-[11px] leading-5">
+      <summary className={cn("cursor-pointer font-bold text-ink3", warning && "text-stamp")}>
+        播放诊断{stats ? ` · 欠载 ${stats.underruns} 次` : ""}
+      </summary>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-2 text-ink tabular-nums [&>dd]:text-right [&>dt]:text-ink3">
+        <dt>解码</dt><dd>{formatKiloHertz(format.sourceRate)} kHz · {bits} · {format.sourceChannels} 声道</dd>
+        <dt>输出</dt><dd>{format.outputChannels} 声道 · 延迟 {latencyMs > 0 ? `约 ${latencyMs} ms` : "未知"}</dd>
+        {stats && <>
+          <dt>缺帧</dt><dd>{stats.missingFrames} 帧 · {(stats.missingFrames * 1000 / format.outputRate).toFixed(2)} ms</dd>
+          <dt>音量增益</dt><dd>{stats.gain > 0 ? `${(20 * Math.log10(stats.gain)).toFixed(1)} dB` : "静音"}</dd>
+          <dt>超过满幅</dt><dd className={stats.overPeakFrames ? "text-stamp" : ""}>{stats.overPeakFrames} 帧</dd>
+        </>}
+      </dl>
+    </details>
   );
 }
 
@@ -88,14 +111,14 @@ export function AudioInfoCard() {
       : null;
 
   return (
-    <div className="space-y-2">
+    <div className="max-h-[45vh] overflow-y-auto pb-1 pr-1">
       <div className="border-[1.5px] border-ink bg-card p-4 shadow-[3px_3px_0_rgba(43,39,34,0.12)]">
         <h3 className="flex items-center justify-between font-tw text-[9px] tracking-[3px] text-ink3 mb-2.5">
           <span>SPEC SHEET — 音频信息</span>
           <i className="not-italic font-bold text-stamp">● REC</i>
         </h3>
         <SpecRows rows={rows} />
-        {chain ? (
+        {chain && outputFormat ? (
           <div
             className="mt-2 border-t border-dashed border-line pt-2"
             data-testid="output-chain"
@@ -109,6 +132,7 @@ export function AudioInfoCard() {
                 { label: "Process:", value: chain.processing, notable: chain.resampled },
               ]}
             />
+            <OutputDiagnostics format={outputFormat} />
           </div>
         ) : null}
         {canMatchCover ? (

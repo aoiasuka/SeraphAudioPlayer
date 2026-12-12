@@ -20,6 +20,25 @@ export interface OutputFormatInfo {
   outputChannels: number;
 }
 
+export interface OutputStats {
+  underruns: number;
+  missingFrames: number;
+  overPeakFrames: number;
+  gain: number;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function parseOutputStats(raw: unknown): OutputStats | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { underruns, missing_frames, over_peak_frames, gain } = raw as Record<string, unknown>;
+  if (!isCount(underruns) || !isCount(missing_frames) || !isCount(over_peak_frames) ||
+      typeof gain !== "number" || !Number.isFinite(gain) || gain < 0 || gain > 1) return null;
+  return { underruns, missingFrames: missing_frames, overPeakFrames: over_peak_frames, gain };
+}
+
 export interface OutputChainDsp {
   /** 均衡器总开关 */
   eqEnabled: boolean;
@@ -31,7 +50,7 @@ export interface OutputChainDsp {
 export interface OutputChainDescription {
   /** 例：`独占 · 96 kHz / 24-bit` */
   output: string;
-  /** 例：`重采样 96 → 48 kHz · EQ`；没有任何处理时为 `直通` */
+  /** 例：`重采样 96 → 48 kHz · EQ`；不推断设备端是否位精确 */
   processing: string;
   /** 是否发生了重采样（界面据此着色提示） */
   resampled: boolean;
@@ -99,9 +118,9 @@ export function describeOutputChain(
   }
   if (!dsp.dspBypassedForDsd) {
     if (dsp.eqEnabled) steps.push("EQ");
-    if (dsp.crossfeedEnabled) steps.push("Crossfeed");
+    if (dsp.eqEnabled && dsp.crossfeedEnabled) steps.push("Crossfeed");
   }
-  return { output, processing: steps.length > 0 ? steps.join(" · ") : "直通", resampled };
+  return { output, processing: steps.length > 0 ? steps.join(" · ") : "原采样率 · DSP 关闭", resampled };
 }
 
 /** DSD 源文件（DSF / DFF）：均衡器默认不对它生效。 */

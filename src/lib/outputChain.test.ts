@@ -68,10 +68,10 @@ describe("parseOutputFormatEvent", () => {
 });
 
 describe("describeOutputChain", () => {
-  it("独占、采样率与声道一致、没有 DSP 时是直通", () => {
+  it("独占、采样率与声道一致、没有 DSP 时不推断位精确", () => {
     expect(describeOutputChain(format(), NO_DSP)).toEqual({
       output: "独占 · 96 kHz / 24-bit",
-      processing: "直通",
+      processing: "原采样率 · DSP 关闭",
       resampled: false,
     });
   });
@@ -94,7 +94,7 @@ describe("describeOutputChain", () => {
       describeOutputChain(format(), {
         eqEnabled: true, crossfeedEnabled: true, dspBypassedForDsd: true,
       }).processing
-    ).toBe("直通");
+    ).toBe("原采样率 · DSP 关闭");
   });
 
   it("单声道扩展成立体声", () => {

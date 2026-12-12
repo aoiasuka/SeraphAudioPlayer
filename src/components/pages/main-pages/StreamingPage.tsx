@@ -1,5 +1,5 @@
 import { BadgeCheck, DownloadCloud, FolderHeart, Headphones, Link2, Loader2, LogIn, LogOut, QrCode, RefreshCw, Settings2, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { coverSrc } from "@/lib/tauri";
@@ -11,14 +11,11 @@ import {
 } from "@/store/player";
 import { MultiPageImportDialog } from "./MultiPageImportDialog";
 import { TrackRows } from "./TrackRows";
-import { isStreamingTrack } from "./trackFilters";
+import { groupLibrary } from "./trackFilters";
 
 export function StreamingPage() {
   const playlist = usePlayerStore((s) => s.playlist);
-  const streamingTracks = useMemo(
-    () => playlist.filter(isStreamingTrack),
-    [playlist]
-  );
+  const streamingTracks = groupLibrary(playlist).streaming;
   const importBilibiliAudio = usePlayerStore((s) => s.importBilibiliAudio);
   const probeBilibiliVideo = usePlayerStore((s) => s.probeBilibiliVideo);
   const importBilibiliFavorites = usePlayerStore((s) => s.importBilibiliFavorites);

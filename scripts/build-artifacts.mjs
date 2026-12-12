@@ -32,7 +32,7 @@ export function lockedComponents(root) {
   return [...components.values()].sort((a, b) => a.purl.localeCompare(b.purl));
 }
 
-export function writeArtifactManifest(root, bundleDir) {
+export function writeArtifactManifest(root, bundleDir, github = false) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const installers = [];
   const walk = (dir) => {
@@ -60,7 +60,8 @@ export function writeArtifactManifest(root, bundleDir) {
   const lines = files.map((file) => {
     const bytes = fs.readFileSync(file);
     if (!bytes.length) throw new Error(`产物为空：${file}`);
-    return `${crypto.createHash("sha256").update(bytes).digest("hex")}  ${path.relative(bundleDir, file).replaceAll("\\", "/")}`;
+    const name = github ? path.basename(file).replaceAll(" ", ".") : path.relative(bundleDir, file).replaceAll("\\", "/");
+    return `${crypto.createHash("sha256").update(bytes).digest("hex")}  ${name}`;
   });
   fs.writeFileSync(path.join(bundleDir, "SHA256SUMS"), lines.join("\n") + "\n");
   return files;
@@ -68,6 +69,6 @@ export function writeArtifactManifest(root, bundleDir) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-  const dir = path.resolve(root, process.argv[2] ?? "target/release/bundle");
-  console.log(`已生成 ${writeArtifactManifest(root, dir).length} 个产物的校验与依赖清单：${dir}`);
+  const dir = path.resolve(root, process.argv.slice(2).find((arg) => arg !== "--github") ?? "target/release/bundle");
+  console.log(`已生成 ${writeArtifactManifest(root, dir, process.argv.includes("--github")).length} 个产物的校验与依赖清单：${dir}`);
 }

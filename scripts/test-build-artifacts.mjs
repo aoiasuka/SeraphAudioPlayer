@@ -20,7 +20,7 @@ test("校验安装包内容，缺少安装包时拒绝生成清单", () => {
     fs.writeFileSync(path.join(dir, "nsis", "test_0.0.0_x64-setup.exe"), "old installer");
     assert.throws(() => writeArtifactManifest(process.cwd(), dir), /没有找到/);
     const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
-    const installer = `test_${version}_x64-setup.exe`;
+    const installer = `Seraph Audio Player_${version}_x64-setup.exe`;
     fs.writeFileSync(path.join(dir, "nsis", installer), "fixture installer");
     writeArtifactManifest(process.cwd(), dir);
     const expected = crypto.createHash("sha256").update("fixture installer").digest("hex");
@@ -32,5 +32,9 @@ test("校验安装包内容，缺少安装包时拒绝生成清单", () => {
       const hash = crypto.createHash("sha256").update(fs.readFileSync(path.join(dir, file))).digest("hex");
       assert.ok(sums.includes(`${hash}  ${file}`));
     }
+    writeArtifactManifest(process.cwd(), dir, true);
+    const published = fs.readFileSync(path.join(dir, "SHA256SUMS"), "utf8");
+    assert.ok(published.includes(`${expected}  Seraph.Audio.Player_${version}_x64-setup.exe`));
+    assert.ok(!published.includes("nsis/"));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

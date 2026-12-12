@@ -2,7 +2,8 @@ import { useBrowserPlaybackClock } from "./useBrowserPlaybackClock";
 import { useCallback, useEffect } from "react";
 import { invoke, isTauriRuntime, listen } from "@/lib/tauri";
 import { emptyLyricDocument } from "@/lib/lyrics/document";
-import { parseOutputFormatEvent } from "@/lib/outputChain";
+import { trackIndexById } from "@/lib/trackIndex";
+import { parseOutputFormatEvent, parseOutputStats } from "@/lib/outputChain";
 import type { Track } from "@/types/track";
 import { usePlayerStore } from "@/store/player";
 import { usePlayerEvents } from "@/hooks/usePlayerEvents";
@@ -111,7 +112,13 @@ export function usePlayback() {
           typeof rawLatency === "number" && Number.isFinite(rawLatency)
             ? Math.max(0, rawLatency)
             : state.outputLatency;
-        return { currentTime: Math.max(0, clamped), outputLatency };
+        const stats = eventTrackId && state.outputFormat?.trackId === eventTrackId
+          ? parseOutputStats(event.output_stats) : null;
+        const prev = state.outputStats;
+        const changed = stats && (stats.underruns !== prev?.underruns ||
+          stats.missingFrames !== prev.missingFrames || stats.overPeakFrames !== prev.overPeakFrames ||
+          stats.gain !== prev.gain);
+        return { currentTime: Math.max(0, clamped), outputLatency, outputStats: changed ? stats : prev };
       });
       return;
     }
@@ -120,7 +127,7 @@ export function usePlayback() {
       // 建流成功后引擎报告一次实际输出格式；右侧卡片按曲目身份核对后显示
       const outputFormat = parseOutputFormatEvent(event);
       if (outputFormat) {
-        usePlayerStore.setState({ outputFormat });
+        usePlayerStore.setState({ outputFormat, outputStats: null, outputLatency: 0 });
         // AUD-04：选的是独占、实际走了共享 = 引擎因设备不支持这首歌的格式（或设备被占用）
         // 自动退回。连续多首都退回时只在第一次提示，回到独占后重新计。
         const fellBack =
@@ -151,7 +158,7 @@ export function usePlayback() {
             ? event.trackId
             : undefined;
       usePlayerStore.setState((state) => {
-        const index = state.playlist.findIndex((track) => track.id === trackId);
+        const index = trackId ? trackIndexById(state.playlist).get(trackId) ?? -1 : -1;
         const playing = event.type === "playback_started" ? { isPlaying: true } : {};
         if (index < 0 || !trackId) return playing;
         // PlaybackStarted 也带曲目身份：即使遗漏 TrackChanged，歌词仍能跟随起播。
@@ -162,6 +169,9 @@ export function usePlayback() {
         return {
           ...playing,
           currentTrackIndex: index,
+          outputFormat: null,
+          outputStats: null,
+          outputLatency: 0,
           currentTime: 0,
           recentTrackIds: withRecentTrack(state.recentTrackIds, trackId),
         };
@@ -179,7 +189,9 @@ export function usePlayback() {
     }
 
     if (event.type === "playback_paused" || event.type === "playback_stopped") {
-      usePlayerStore.setState({ isPlaying: false });
+      usePlayerStore.setState(event.type === "playback_stopped"
+        ? { isPlaying: false, outputFormat: null, outputStats: null, outputLatency: 0 }
+        : { isPlaying: false });
       return;
     }
 
@@ -200,7 +212,7 @@ export function usePlayback() {
       deviceLostAt = Date.now();
       bumpPlayEpoch();
       const state = usePlayerStore.getState();
-      usePlayerStore.setState({ isPlaying: false });
+      usePlayerStore.setState({ isPlaying: false, outputFormat: null, outputStats: null, outputLatency: 0 });
       state.showNotification("输出设备已断开，请在设备菜单重新选择输出设备后继续播放", "error");
       // 只刷新候选：自动选择默认设备可能直接从扬声器外放，必须等待用户明确选择。
       void state.loadDevices();

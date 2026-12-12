@@ -6,11 +6,11 @@ Seraph Audio Player 是一款面向本地高保真音乐播放的桌面播放器
 
 Windows 安装包可在 [GitHub Releases](https://github.com/aoiasuka/SeraphAudioPlayer/releases/latest) 下载，支持 EXE 安装器及中英文 MSI。
 
-当前代码版本：**v0.6.7**。本版聚焦**声学分析渲染缓存与 60 FPS 调度优化**、**四档画质开关**、**沉浸歌词遮罩替换**与**在线封面专辑兜底匹配**，并完成前端依赖安全升级：静动态声场层拆分与分帧轨迹合成缓存、自适应与手动四档画质（不重置连续响度分析）、断流峰值回落与频谱对齐修复、沉浸播放按钮对比度修复，以及原声碟按曲名+专辑兜底匹配封面。详见 [v0.6.7 发布说明](https://github.com/aoiasuka/SeraphAudioPlayer/releases/tag/v0.6.7)。
+**当前版本 [v0.7.0](https://github.com/aoiasuka/SeraphAudioPlayer/releases/tag/v0.7.0)** 集中修复曲库重复、设备断开后误播和曲尾过早切歌。右侧「音频信息」新增播放诊断，可查看输出延迟、音量增益和欠载情况。
 
 **升级注意**：曲库存储从 v0.5.12 起改为新格式，2026-09 歌词模型重构后曲库清单再升到版本 2；旧版本程序读不到迁移后的曲库变更；回退前请先备份应用数据目录（见下文「曲库数据文件与诊断日志」）。
 
-历史审查与优化报告（2026-09-12 缺陷筛查、2026-09-13 性能优化）已随 v0.6.0 从仓库移除，结论固化在版本记录与代码注释中；`docs/` 目录现只保留发布说明。
+从 v0.6.7 升级后，播放器会在后台为旧曲目分批补齐文件指纹与音频规格。大曲库首次运行可能产生较多磁盘读取，重启会跳过已完成的记录。收藏和自建歌单会迁移到应用数据目录，建议升级前备份。
 
 ## 安装与开始使用
 
@@ -18,6 +18,19 @@ Windows 安装包可在 [GitHub Releases](https://github.com/aoiasuka/SeraphAudi
 2. 启动后导入音频文件或文件夹，在曲目列表中双击播放。
 3. 在输出设备菜单选择声卡或 DAC；音量、静音和任务栏偏好会在重启后恢复。需要独占输出时再选择 WASAPI Exclusive。
 4. 选中曲目后，点击底部播放条左侧的圆形专辑封面进入沉浸播放，在右上角切换「封面 · 歌词」和「声学分析」；点击「收起」或按 `Esc` 返回资料库。
+
+### 查看输出链路
+
+播放时，在右侧「音频信息」的 SIGNAL PATH 下展开「播放诊断」。共享模式显示提交给 Windows 混音器的格式，独占模式显示设备接受的格式。设备最终的模拟输出和位精确性仍需独立测量。
+
+| 指标 | 读法 |
+| --- | --- |
+| 解码与输出 | 对照采样率、位深和声道数。处理行列出重采样、声道转换和已开启的 DSP |
+| 欠载与缺帧 | 播放中连续缺帧记为一次，按输出采样率折算成毫秒。起播、跳转等待、暂停和正常曲尾不计入 |
+| 音量增益 | 播放器的目标线性增益折算为 dB。100% 对应 0 dB，50% 约为 −18 dB |
+| 超过满幅 | 应用增益后、量化前，任一声道绝对值超过 1 的帧数。数值持续上升时可调低音量或 EQ 前级 |
+
+每次重新打开输出流会清零计数。延迟是引擎估计值，欠载统计反映软件缓冲情况，无法覆盖声卡或下游设备产生的全部中断。
 
 ## 核心特性
 
@@ -163,10 +176,13 @@ Seraph Audio Player
 
 ## 曲库数据文件与诊断日志
 
-曲库元数据与歌词保存在应用数据目录下，采用清单 + 不可变代次文件的成组提交：
+文件改名或移动后，重新导入可按完整文件 SHA-256 匹配已有曲目，沿用原 ID、收藏与歌单引用。同一内容的多个副本按一条记录处理。改写标签也会改变指纹，若同时移动文件，可能需要手动整理。
+
+曲库元数据与歌词通过清单成组提交。应用数据目录内的主要文件如下。
 
 | 文件 | 用途 |
 | --- | --- |
+| `personal-data.json` / `personal-data.previous.json` | 收藏、收藏时间和自建歌单，以及上一次备份 |
 | `library-snapshot.json` | 当前已提交清单，引用一份元数据文件和一份歌词文件 |
 | `library-snapshot.previous.json` | 上一份完整清单 |
 | `library-snapshots/<代次>-tracks.json` | 不可变元数据文件 |
@@ -225,7 +241,7 @@ Rust 审计工具固定为 `cargo-audit 0.22.2`，在仓库根执行，不忽略
 
 CI 与发布工作流的 Cargo 命令都带 `--locked`，锁文件需要更新时检查会明确失败，请把 `Cargo.lock` 变更与代码一起提交。
 
-截至 v0.6.7，自动化回归为前端 **611 项**、Rust **564 项**，另有发布脚本 **28 项**（合计 **1203 项**；Rust 的 3 项忽略测试不计入）。覆盖歌词解析（LRC / 增强 LRC / 逐字 LRC / QRC / KRC / YRC / TTML 含和声容器）、QQ 密文解密与三源载荷、译文 / 音译副轨对齐与候选排序、旧曲库迁移与清单版本升级、LRC 导出与往返、间奏判定、角色分组与多活动区间、显示投影（制作信息隐藏 / 文件 offset 还原）、固定来源策略、排除规则与隐藏句定位、AMLL 地址守卫与缓存、系统工具路径存在性、批量删除与重试、流媒体缓存文件处理、沉浸播放入口与键盘操作、歌词定位与在线匹配、进度拖动、队列检索，以及分析冻结、隐藏窗口和切歌时的帧生命周期。上述检查也会在 GitHub Release 工作流中作为发布门禁执行。
+v0.7.0 本地自动化回归共 **1,280 项通过**，其中前端 651 项、Rust 599 项、发布脚本 30 项，另有 3 项 Rust 测试默认跳过。覆盖歌词解析（LRC / 增强 LRC / 逐字 LRC / QRC / KRC / YRC / TTML 含和声容器）、QQ 密文解密与三源载荷、译文 / 音译副轨对齐与候选排序、旧曲库迁移与清单版本升级、LRC 导出与往返、间奏判定、角色分组与多活动区间、显示投影（制作信息隐藏 / 文件 offset 还原）、固定来源策略、排除规则与隐藏句定位、AMLL 地址守卫与缓存、系统工具路径存在性、批量删除与重试、流媒体缓存文件处理、沉浸播放入口与键盘操作、歌词定位与在线匹配、进度拖动、队列检索，以及分析冻结、隐藏窗口和切歌时的帧生命周期。上述检查也会在 GitHub Release 工作流中作为发布门禁执行。
 
 沉浸界面已在浏览器中检查 960×600、1280×720 的两种模式，以及 1920×1080 的歌词模式；声场绘制完成 100%、125%、150%、200% 缩放下的离屏对比，使用同一组合成 PCM 经实际 Rust 分析引擎抽样。真实声卡播放、设备切换与用户曲库迁移尚未桌面实测。
 
@@ -261,10 +277,11 @@ npm run tauri:build -- --bundles nsis --ci -- --locked
 npm run tauri:build -- --bundles nsis,msi --ci -- --locked
 ```
 
-Cargo 依赖已缓存时，可在最后的 `--` 后加上 `--offline`。本次本地 EXE 构建使用：
+Cargo 依赖已缓存时，可离线构建三种安装包并生成本地校验清单。
 
 ```bash
-npm run tauri:build -- --bundles nsis --ci -- --offline --locked
+npm run tauri:build -- --bundles nsis,msi --ci -- --offline --locked
+npm run artifacts
 ```
 
 产物默认位于：
@@ -284,6 +301,15 @@ target/release/bundle/msi/
 正式发布的安装包由 GitHub Actions 的 Release 工作流构建并上传；本地构建产物、构建日志与核对记录位于 `target/`，不随 Git 提交。
 
 ## 版本记录
+
+### v0.7.0
+
+包含 v0.6.7 之后的本地修复，详见 [发布说明](docs/releases/v0.7.0.md)。
+
+- 新增播放诊断，共享模式在曲尾等待设备缓冲播放完毕。修复设备断开、快速跳转和多声道输出相关问题。
+- 曲库快照保存指纹与音频规格。修复文件移动后重复导入、不同内容共用 ID、本地文件名含 BV 号时误去重。
+- 切页复用分组与排序，按需取词保留曲库引用。切歌和范围队列定位共用曲目索引。
+- Windows 发行包附带 `SHA256SUMS`、`SBOM.cdx.json` 和 `build-info.json`。在 PowerShell 中运行 `Get-FileHash .\Seraph.Audio.Player_0.7.0_x64-setup.exe -Algorithm SHA256`，与同一发行页的清单核对。
 
 ### v0.6.7
 
@@ -765,17 +791,17 @@ target/release/bundle/msi/
 
 仓库包含 `.github/workflows/release.yml`。推送 `v*` tag 时会触发 Windows release 构建，并发布安装包到 GitHub Release。
 
-以下以 v0.6.5 为例；版本已同步时无需重复执行 `bump`：
+以下以 v0.7.0 为例。版本已同步时跳过 `bump`。
 
 ```bash
-npm run bump 0.6.5
-node scripts/release-check.mjs --tag v0.6.5
+npm run bump 0.7.0
+node scripts/release-check.mjs --tag v0.7.0
 node scripts/generate-notices.mjs
 # 全部检查与本地安装包构建通过后再提交、推 tag
 git add -A
-git commit -m "release: v0.6.5 第二轮审查清单修复"
-git tag -a v0.6.5 -m "Seraph Audio Player v0.6.5"
-git push origin main v0.6.5
+git commit -m "release: v0.7.0 播放诊断与曲库可靠性改进"
+git tag -a v0.7.0 -m "Seraph Audio Player v0.7.0"
+git push --atomic origin main v0.7.0
 ```
 
 发布前完成 ESLint、类型检查、前后端与发布脚本测试、格式检查、Clippy、当天双审计及本地安装包构建。Rust 固定版统一来自 `rust-toolchain.toml`，Cargo 命令使用 `--locked`。发布检查会比较 tag、package.json、tauri.conf.json、两份 lock 与 workspace 包版本。
