@@ -10,5 +10,5 @@ pub mod spectrum;
 
 pub use backend::BackendError;
 pub use device::{list_output_devices, AudioDevice};
-pub use engine::{PlaybackController, PlaybackEngine};
+pub use engine::{GaplessQueue, PlaybackController, PlaybackEngine};
 pub use spectrum::{SpectrumTap, TapMeta};

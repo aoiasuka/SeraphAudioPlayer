@@ -3,6 +3,32 @@ use super::*;
 use seraph_core::types::{BitDepth, Channels, SampleRate};
 use seraph_decoder::{DecoderError, Packet};
 
+pub(super) fn test_track(path: PathBuf, id: &str, info: StreamInfo) -> Arc<Mutex<Playing>> {
+    Arc::new(Mutex::new(Playing {
+        session_id: 0,
+        path,
+        track_id: id.into(),
+        output_format: output_format_event(
+            id,
+            OutputDriver::Shared,
+            SampleFormat::F32,
+            info.sample_rate.0,
+            info.channels.0.into(),
+            &info,
+        ),
+        info,
+    }))
+}
+
+fn mono_info() -> StreamInfo {
+    StreamInfo {
+        sample_rate: SampleRate(8_000),
+        bit_depth: BitDepth(16),
+        channels: Channels(1),
+        duration_seconds: 180.0,
+    }
+}
+
 #[test]
 fn missing_output_counts_frames_and_excludes_pause_and_stop() {
     let tap = SpectrumTap::new();
@@ -58,9 +84,7 @@ fn bug_audit_07_resume_checks_selected_track_identity_and_preserves_position() {
         }
     });
     engine.session = Some(PlaybackSession {
-        path: missing.clone(),
-        track_id: "a".into(),
-        duration_seconds: 180.0,
+        active: test_track(missing.clone(), "a", mono_info()),
         shared: shared.clone(),
         decode_worker: Some(worker),
         render_worker: None,
@@ -145,17 +169,17 @@ fn bug_audit_08_failed_seek_keeps_playing_and_reports_rollback() {
             channels: Channels(1),
             duration_seconds: 180.0,
         };
-        run_decode_worker(
-            Box::new(UnseekableDecoder { info: info.clone() }),
-            "test-track",
-            &info,
-            &worker_shared,
+        run_decode_worker(DecodeWorkerInput {
+            decoder: Box::new(UnseekableDecoder { info: info.clone() }),
+            active: test_track(PathBuf::new(), "test-track", info),
+            gapless: Arc::new(Gapless::new(None)),
+            shared: worker_shared,
             producer,
-            &bus,
-            0.0,
-            &DspControl::new(),
-            false,
-        )
+            event_bus: bus,
+            start_seconds: 0.0,
+            dsp: Arc::new(DspControl::new()),
+            is_dsd: false,
+        })
     });
     let event = rx.recv_timeout(Duration::from_secs(2));
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -187,9 +211,7 @@ fn fake_live_session(engine: &mut PlaybackEngine, path: std::path::PathBuf) -> A
         }
     });
     engine.session = Some(PlaybackSession {
-        path,
-        track_id: "a".into(),
-        duration_seconds: 180.0,
+        active: test_track(path, "a", mono_info()),
         shared: shared.clone(),
         decode_worker: Some(worker),
         render_worker: None,
@@ -258,22 +280,17 @@ fn stale_seek_failure_cannot_rewind_newer_position() {
     let (producer, _consumer) = RingBuffer::new(shared.max_buffer_samples);
     let worker_shared = shared.clone();
     let worker = thread::spawn(move || {
-        run_decode_worker(
-            Box::new(DelayedSeekDecoder { entered, release }),
-            "a",
-            &StreamInfo {
-                sample_rate: SampleRate(8_000),
-                bit_depth: BitDepth(16),
-                channels: Channels(1),
-                duration_seconds: 180.0,
-            },
-            &worker_shared,
+        run_decode_worker(DecodeWorkerInput {
+            decoder: Box::new(DelayedSeekDecoder { entered, release }),
+            active: test_track(PathBuf::new(), "a", mono_info()),
+            gapless: Arc::new(Gapless::new(None)),
+            shared: worker_shared,
             producer,
-            &bus,
-            0.0,
-            &DspControl::new(),
-            false,
-        )
+            event_bus: bus,
+            start_seconds: 0.0,
+            dsp: Arc::new(DspControl::new()),
+            is_dsd: false,
+        })
     });
     assert_eq!(requests.recv_timeout(Duration::from_secs(2)).unwrap(), 10.0);
     engine.seek(50.0).unwrap();

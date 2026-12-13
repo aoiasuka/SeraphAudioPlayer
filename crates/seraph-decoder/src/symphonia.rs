@@ -69,6 +69,25 @@ impl Default for SymphoniaDecoder {
 }
 
 impl Decoder for SymphoniaDecoder {
+    fn lossless_layout(&self) -> Option<u32> {
+        use symphonia::core::codecs::*;
+        let spec = self.buffer_spec?;
+        let params = self.decoder.as_ref()?.codec_params();
+        let info = self.info.as_ref()?;
+        (matches!(
+            params.codec,
+            CODEC_TYPE_FLAC
+                | CODEC_TYPE_PCM_S16LE
+                | CODEC_TYPE_PCM_S24LE
+                | CODEC_TYPE_PCM_S32LE
+                | CODEC_TYPE_PCM_U8
+                | CODEC_TYPE_PCM_F32LE
+                | CODEC_TYPE_PCM_F64LE
+        ) && spec.rate == info.sample_rate.0
+            && spec.channels.count() == usize::from(info.channels.0))
+        .then_some(spec.channels.bits())
+    }
+
     fn open(&mut self, path: &Path) -> Result<(), DecoderError> {
         let file = File::open(path).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {

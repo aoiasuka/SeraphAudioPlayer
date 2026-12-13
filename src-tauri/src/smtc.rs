@@ -120,6 +120,9 @@ fn run_smtc(
             }
             recv(event_rx) -> message => {
                 let Ok(event) = message else { break };
+                // 同一次衔接依次发 TrackChanged、PlaybackStarted，封面和标题只提交一次。
+                let metadata_current = matches!(&event, PlayerEvent::PlaybackStarted { track_id }
+                    if last_track_id.as_ref() == Some(track_id));
                 if let PlayerEvent::PlaybackStarted { track_id }
                 | PlayerEvent::TrackChanged { track_id } = &event
                 {
@@ -130,6 +133,9 @@ fn run_smtc(
                 }
 
                 let result = match &event {
+                    PlayerEvent::PlaybackStarted { .. } if metadata_current => {
+                        controls.set_playback(MediaPlayback::Playing { progress: None })
+                    }
                     PlayerEvent::PlaybackStarted { track_id }
                     | PlayerEvent::TrackChanged { track_id } => {
                         last_progress_sec = u64::MAX;

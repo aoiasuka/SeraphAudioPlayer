@@ -82,6 +82,11 @@ pub fn validate_stream_info(info: &StreamInfo) -> Result<(), DecoderError> {
 /// - `next_packet` 拉一帧；EOF 返回 `Ok(None)`
 /// - `seek` 跳到指定秒；下次 `next_packet` 从该位置开始
 pub trait Decoder: Send {
+    /// 已解码的无损 PCM/FLAC 声道掩码。只有声道数时不能推断布局一致。
+    fn lossless_layout(&self) -> Option<u32> {
+        None
+    }
+
     fn open(&mut self, path: &Path) -> Result<(), DecoderError>;
     fn info(&self) -> Option<&StreamInfo>;
     fn next_packet(&mut self) -> Result<Option<Packet>, DecoderError>;

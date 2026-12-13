@@ -3,6 +3,7 @@ use super::*;
 
 /// 回调本地渲染状态（F-1/F-11）：不含锁与分配，随输出流生存。
 pub(super) struct RenderState {
+    accepted: Option<u32>,
     pub(super) observed_generation: u32,
     /// F-1：当前增益，每帧向目标增益（volume 或 0）以固定步长逼近。
     pub(super) gain: f32,
@@ -14,6 +15,7 @@ pub(super) struct RenderState {
 impl RenderState {
     pub(super) fn new(observed_generation: u32) -> Self {
         Self {
+            accepted: None,
             observed_generation,
             started: false,
             starved: false,
@@ -58,39 +60,65 @@ pub(super) fn ramp_gain(current: f32, target: f32, step: f32) -> f32 {
 
 /// F-11：wrapping 代际比较——`generation` 等于或新于 `observed` 时为 true。
 pub(super) fn generation_is_current(generation: u32, observed: u32) -> bool {
-    generation.wrapping_sub(observed) < u32::MAX / 2
+    (generation.wrapping_sub(observed) & !PREFETCH) < PREFETCH / 2
 }
 
-/// F-11：用 read_chunk 批量丢弃 ring 头部的陈旧代样本，
-/// 替代回调内逐样本 pop 清扫（seek 后最多 3 秒 × fs × ch 次原子操作）。
-/// 返回是否丢弃过样本（用于触发新代数据 ramp-in）。
-pub(super) fn discard_stale_samples(consumer: &mut Consumer<QueuedSample>, observed: u32) -> bool {
-    let mut discarded = false;
-    loop {
-        let slots = consumer.slots();
-        if slots == 0 {
-            return discarded;
-        }
-        let Ok(chunk) = consumer.read_chunk(slots) else {
-            return discarded;
-        };
-        let (first, second) = chunk.as_slices();
-        let mut stale = 0_usize;
-        for queued in first.iter().chain(second.iter()) {
-            if generation_is_current(queued.generation, observed) {
-                break;
+impl RenderState {
+    /// 整帧写入、整帧认领。按包跳过已撤销的预读或旧代样本，不占用输出帧。
+    fn prepare_frame(
+        &mut self,
+        shared: &PlaybackShared,
+        consumer: &mut Consumer<QueuedSample>,
+        silenced: bool,
+        consumed: &mut usize,
+    ) -> bool {
+        while consumer.slots() >= shared.output_channels {
+            let Ok(first) = consumer.peek() else { break };
+            let tag = first.generation;
+            if tag == self.observed_generation || self.accepted == Some(tag) {
+                return true;
             }
-            stale += 1;
+            if tag & PREFETCH == 0 {
+                // 回调期间 seek 落地。只有硬切才重置增益。
+                if generation_is_current(tag, self.observed_generation) {
+                    self.observed_generation = tag;
+                    self.accepted = None;
+                    self.gain = 0.0;
+                    *consumed = 0;
+                    return true;
+                }
+            } else if shared.ticket.load(Ordering::Acquire) == tag {
+                // 暂停淡出期间若已收到恢复命令，保留新预读，下一次回调再认领。
+                if silenced {
+                    return false;
+                }
+                shared.boundary_position.store(
+                    shared.frame_position.load(Ordering::Relaxed),
+                    Ordering::Relaxed,
+                );
+                if shared
+                    .ticket
+                    .compare_exchange(tag, CROSSED, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    // 旧曲在本回调中的帧不累计到新曲。此前回调的累计值由结算方扣除。
+                    *consumed = 0;
+                    self.accepted = Some(tag);
+                    return true;
+                }
+            }
+            let Ok(chunk) = consumer.read_chunk(consumer.slots()) else {
+                break;
+            };
+            let (a, b) = chunk.as_slices();
+            let stale = a
+                .iter()
+                .chain(b)
+                .take_while(|s| s.generation == tag)
+                .count();
+            chunk.commit(stale);
         }
-        if stale == 0 {
-            return discarded;
-        }
-        discarded = true;
-        let done = stale < slots;
-        chunk.commit(stale);
-        if done {
-            return discarded;
-        }
+        false
     }
 }
 
@@ -318,14 +346,11 @@ pub(super) fn render_output<T>(
 
     let current_generation = shared.buffer_generation();
     if current_generation != state.observed_generation {
+        state.accepted = None;
         state.observed_generation = current_generation;
         state.gain = 0.0;
         state.started = false;
         state.starved = false;
-    }
-    // F-11：seek 后的陈旧代样本批量丢弃；有丢弃说明发生了硬切，新数据从 0 ramp-in。
-    if discard_stale_samples(consumer, state.observed_generation) {
-        state.gain = 0.0;
     }
 
     let mut consumed = 0_usize;
@@ -341,11 +366,9 @@ pub(super) fn render_output<T>(
             }
             continue;
         }
+        let ready = state.prepare_frame(shared, consumer, silenced, &mut consumed);
         state.gain = ramp_gain(state.gain, target, step);
-        // 不足一整帧的可用样本：整帧输出静音且完全不消费（保持帧对齐）。
-        // 旧代样本残留只可能位于 ring 头部且已被上面的批量清扫移除，
-        // 因此 slots() 即有效样本数的可靠下界。
-        if consumer.slots() < channels {
+        if !ready {
             if !silenced {
                 missing_frames += 1;
                 if state.started
@@ -372,28 +395,8 @@ pub(super) fn render_output<T>(
         state.starved = false;
         let mut exceeds_full_scale = false;
         for sample in frame.iter_mut() {
-            let value = loop {
-                match consumer.pop() {
-                    Ok(queued) => {
-                        // F-11：接受「等于或新于」observed 的代（wrapping 比较）并同步 observed，
-                        // 避免回调期间 seek 落地后误丢新代样本。
-                        if generation_is_current(queued.generation, state.observed_generation) {
-                            if queued.generation != state.observed_generation {
-                                state.observed_generation = queued.generation;
-                                // 代际切换 = 波形不连续，新段从 0 ramp-in。
-                                // 每代样本流自身整帧对齐（push_samples 按整包写入），
-                                // 因此切代只会发生在帧首，不破坏帧对齐。
-                                state.gain = 0.0;
-                            }
-                            break queued.value;
-                        }
-                        continue; // 旧代样本，丢弃（理论上已被批量清扫，防御保留）
-                    }
-                    // slots() 已保证本帧样本充足，此分支仅在极端竞态下可达；
-                    // 输出静音但仍计入消费口径之外，帧对齐由外层 slots 检查兜底。
-                    Err(_) => break 0.0,
-                }
-            };
+            // 单消费者，prepare_frame 已确认整帧在环内。
+            let value = consumer.pop().map_or(0.0, |sample| sample.value);
             let level = value * state.gain;
             exceeds_full_scale |= level.abs() > 1.0;
             write_sample(sample, level);

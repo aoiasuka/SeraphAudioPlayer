@@ -213,6 +213,25 @@ describe("切歌时的歌词时间轴", () => {
     expect(usePlayerStore.getState().currentTime).toBe(0.3);
   });
 
+  it("无曲终事件的连续衔接只记一次历史并刷新进度、封面和歌词", () => {
+    const next = {
+      ...usePlayerStore.getState().playlist[1]!,
+      cover: "b.jpg", lyrics: lyricDocument([{ startMs: 0, text: "新曲开头" }]),
+    };
+    usePlayerStore.setState((state) => ({ playlist: [state.playlist[0]!, next], persistedCurrentTime: 85 }));
+    renderHook(usePlayback);
+    emit({ type: "track_changed", track_id: "b" });
+    emit({ type: "playback_started", track_id: "b" });
+    emit({ type: "progress", track_id: "b", seconds: 0.012, output_latency: 0.008 });
+    const state = usePlayerStore.getState();
+    expect(state.currentTrack()?.cover).toBe(next.cover);
+    expect(state.currentTrack()?.lyrics).toEqual(next.lyrics);
+    expect(state).toMatchObject({
+      currentTrackIndex: 1, recentTrackIds: ["b", "a"], isPlaying: true,
+      persistedCurrentTime: 0, currentTime: 0.012, outputLatency: 0.008,
+    });
+  });
+
   it("播放诊断忽略旧曲目和无效数据，重新建流归零", () => {
     renderHook(usePlayback);
     const format = { type: "output_format", track_id: "a", mode: "shared",

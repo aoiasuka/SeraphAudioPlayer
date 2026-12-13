@@ -2,7 +2,7 @@
 mod playback_smoke;
 mod sleep;
 use parking_lot::{Mutex, RwLock};
-use seraph_audio::PlaybackController;
+use seraph_audio::{GaplessQueue, PlaybackController};
 use seraph_core::{EventBus, PlayerEvent, PlayerState};
 use serde::{Deserialize, Serialize};
 use sleep::{Sleep, SleepView};
@@ -37,7 +37,11 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let event_bus = EventBus::new();
-        let audio = PlaybackController::new(event_bus.clone());
+        let playback_queue = Arc::new(RwLock::new(PlaybackQueue::default()));
+        let audio = PlaybackController::with_queue(
+            event_bus.clone(),
+            Some(Arc::new(QueueSource(playback_queue.clone()))),
+        );
         let visualizer = Arc::new(crate::visualizer_service::VisualizerService::new(
             audio.spectrum_tap(),
         ));
@@ -46,7 +50,7 @@ impl AppState {
             visualizer,
             event_bus,
             player_state: Arc::new(RwLock::new(PlayerState::Stopped)),
-            playback_queue: Arc::new(RwLock::new(PlaybackQueue::default())),
+            playback_queue,
             playback_control: Arc::new(Mutex::new(false)),
             stopping: Arc::new(AtomicUsize::new(0)),
         }
@@ -156,6 +160,49 @@ pub enum TrackAdvance {
     Previous,
 }
 
+// 不持有 AppState/控制器，避免与解码线程形成强引用环。预读与普通续播共用同一预选结果。
+struct QueueSource(Arc<RwLock<PlaybackQueue>>);
+
+impl GaplessQueue for QueueSource {
+    fn candidate(&self, current: &str, path: &std::path::Path) -> Option<(String, PathBuf)> {
+        let mut queue = self.0.write();
+        let playing = queue.current_track()?;
+        if playing.id != current || std::path::Path::new(&playing.path) != path {
+            return None;
+        }
+        // 最长 3 秒的尾部缓冲内可能到期时，交回原有定时停止路径。
+        match queue.sleep {
+            Some(Sleep::End { .. }) => return None,
+            Some(Sleep::Deadline(at)) if at <= sleep::now_ms() + 5_000 => return None,
+            _ => {}
+        }
+        let track = match queue.candidate(TrackAdvance::Next, true) {
+            Candidate::Stop => return None,
+            Candidate::Temporary(entry) => entry.track,
+            Candidate::Repeat(track) => track,
+            Candidate::Regular => {
+                let index = queue.resolve_advance_index(TrackAdvance::Next)?;
+                queue.tracks[index].clone()
+            }
+        };
+        Some((track.id, track.path.into()))
+    }
+
+    fn commit(&self, path: &std::path::Path) {
+        let mut queue = self.0.write();
+        match queue.candidate(TrackAdvance::Next, true) {
+            Candidate::Temporary(_) => queue.start_temporary(),
+            Candidate::Regular => {
+                queue.advance(TrackAdvance::Next);
+            }
+            Candidate::Repeat(_) => {}
+            Candidate::Stop => unreachable!("预留的队列在提交前应保持不变"),
+        }
+        drop(queue);
+        crate::ipc::cache::note_playback_started(path);
+    }
+}
+
 impl AppState {
     pub fn sync_playback_queue(
         &self,
@@ -165,6 +212,7 @@ impl AppState {
         shuffle_mode: bool,
         loop_mode: bool,
     ) -> PlaybackQueuePreview {
+        let _change = self.audio.queue_change();
         let mut queue = self.playback_queue.write();
         queue.sync(
             tracks,
@@ -187,6 +235,7 @@ impl AppState {
     ) -> Result<PlaybackQueuePreview, String> {
         let _gate = self.playback_control.lock();
         if let Some(sync) = sync {
+            let _change = self.audio.queue_change();
             let mut queue = self.playback_queue.write();
             let before = queue.sleep.is_some();
             let preview = queue.sync_update(
@@ -214,6 +263,7 @@ impl AppState {
 
     pub fn set_playback_modes(&self, shuffle_mode: bool, loop_mode: bool) -> PlaybackQueuePreview {
         let _gate = self.playback_control.lock();
+        let _change = self.audio.queue_change();
         let mut queue = self.playback_queue.write();
         if queue.shuffle_mode != shuffle_mode {
             queue.next_index = None;
@@ -229,6 +279,7 @@ impl AppState {
 
     pub fn edit_queue(&self, edit: QueueEdit) -> PlaybackQueuePreview {
         let _gate = self.playback_control.lock();
+        let _change = self.audio.queue_change();
         let mut queue = self.playback_queue.write();
         queue.edit(edit);
         queue.preview()
@@ -246,6 +297,7 @@ impl AppState {
         job: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let mut intent = self.playback_control.lock();
+        let _change = self.audio.queue_change();
         if let Some(allowed) = allow_auto {
             *intent = allowed;
         }
@@ -270,6 +322,7 @@ impl AppState {
     pub fn stop_playback(&self) -> Result<(), String> {
         // 先通知引擎取消正在打开的候选，再等待串行门闩。
         self.stopping.fetch_add(1, Ordering::AcqRel);
+        let _change = self.audio.queue_change();
         let mut intent = self.playback_control.lock();
         let result = self.stop_locked(&mut intent, None);
         self.stopping.fetch_sub(1, Ordering::AcqRel);
@@ -277,6 +330,7 @@ impl AppState {
     }
 
     fn stop_locked(&self, intent: &mut bool, message: Option<&str>) -> Result<(), String> {
+        let _change = self.audio.queue_change();
         *intent = false;
         let had_timer = self.playback_queue.write().sleep.take().is_some();
         let result = self.audio.stop().map_err(|err| err.to_string());
@@ -293,6 +347,7 @@ impl AppState {
 
     pub fn advance_manual(&self, direction: TrackAdvance, force: bool) -> Result<(), String> {
         let mut intent = self.playback_control.lock();
+        let _change = self.audio.queue_change();
         if self.sleep_due(None) {
             return self.stop_locked(&mut intent, Some("睡眠定时已到，播放已停止"));
         }
@@ -354,6 +409,10 @@ impl AppState {
 
     pub fn handle_playback_ended(&self, track_id: &str, session_id: u64) -> Result<(), String> {
         let mut intent = self.playback_control.lock();
+        if session_id != self.audio.session_id() {
+            return Ok(());
+        }
+        let _change = self.audio.queue_change();
         if !*intent
             || session_id != self.audio.session_id()
             || *self.player_state.read() != PlayerState::Playing

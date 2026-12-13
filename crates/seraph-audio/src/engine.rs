@@ -1,4 +1,7 @@
+mod gapless;
 mod output;
+use gapless::*;
+pub use gapless::{GaplessQueue, QueueChange};
 mod render;
 use output::*;
 pub(crate) use render::*;
@@ -72,7 +75,7 @@ const ENGINE_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct PlaybackController {
     tx: Sender<PlaybackRequest>,
-    session_id: Arc<AtomicU64>,
+    gapless: Arc<Gapless>,
     /// 频谱可视化 tap（渲染线程写、IPC 层读），跨引擎线程共享
     spectrum: Arc<SpectrumTap>,
     /// DSP 链配置（EQ + crossfeed），跨曲目常驻，解码线程按版本号热更新
@@ -142,13 +145,17 @@ enum PlaybackCommand {
 
 impl PlaybackController {
     pub fn new(event_bus: EventBus) -> Self {
+        Self::with_queue(event_bus, None)
+    }
+
+    pub fn with_queue(event_bus: EventBus, queue: Option<Arc<dyn GaplessQueue>>) -> Self {
         let (tx, rx) = mpsc::channel::<PlaybackRequest>();
         let spectrum = SpectrumTap::new();
         let dsp = Arc::new(DspControl::new());
         let engine_spectrum = spectrum.clone();
         let engine_dsp = dsp.clone();
-        let session_id = Arc::new(AtomicU64::new(0));
-        let engine_id = session_id.clone();
+        let gapless = Arc::new(Gapless::new(queue));
+        let engine_gapless = gapless.clone();
         let spawned = thread::Builder::new()
             .name("seraph-engine".into())
             .spawn(move || {
@@ -158,7 +165,7 @@ impl PlaybackController {
                         engine_spectrum.clone(),
                         engine_dsp.clone(),
                     );
-                    engine.session_id = engine_id.clone();
+                    engine.gapless = engine_gapless.clone();
                     engine
                 };
                 let mut engine = new_engine();
@@ -207,13 +214,18 @@ impl PlaybackController {
             tx,
             spectrum,
             dsp,
-            session_id,
+            gapless,
         }
     }
 
     /// 解码会话的代次。暂停、恢复、跳转不换代，重新打开同一文件也要换代。
     pub fn session_id(&self) -> u64 {
-        self.session_id.load(Ordering::Acquire)
+        self.gapless.session_id.load(Ordering::Acquire)
+    }
+
+    /// 先结算已经输出的首帧，再撤销尚未输出的预读。必须先于队列写锁获取。
+    pub fn queue_change(&self) -> QueueChange {
+        self.gapless.suspend()
     }
 
     /// 排队切歌总是新会话。在慢速打开期间仍允许上层撤销，避免到期后出声。
@@ -303,6 +315,8 @@ impl PlaybackController {
     }
 
     fn send(&self, command: PlaybackCommand) -> Result<()> {
+        let _change =
+            (!matches!(command, PlaybackCommand::SetVolume(_))).then(|| self.queue_change());
         let (reply, rx) = mpsc::channel();
         self.tx
             .send(PlaybackRequest { command, reply })
@@ -381,7 +395,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 pub struct PlaybackEngine {
-    session_id: Arc<AtomicU64>,
+    gapless: Arc<Gapless>,
     event_bus: EventBus,
     session: Option<PlaybackSession>,
     volume: f32,
@@ -397,9 +411,7 @@ pub struct PlaybackEngine {
 }
 
 struct PlaybackSession {
-    path: PathBuf,
-    track_id: String,
-    duration_seconds: f64,
+    active: Arc<Mutex<Playing>>,
     shared: Arc<PlaybackShared>,
     decode_worker: Option<JoinHandle<()>>,
     render_worker: Option<JoinHandle<Result<()>>>,
@@ -416,6 +428,9 @@ struct SeekRequest {
 }
 
 struct PlaybackShared {
+    // 仅输出线程能把已预读的票号改为 CROSSED；控制线程可原子撤销。
+    ticket: AtomicU32,
+    boundary_position: AtomicU64,
     underruns: AtomicU64,
     missing_frames: AtomicU64,
     over_peak_frames: AtomicU64,
@@ -470,17 +485,15 @@ fn exclusive_fallback_reason(driver: OutputDriver, err: &BackendError) -> Option
 struct QueuedSample {
     // L-4: generation 用 u32 而非 u64，配合 f32 value 后单样本 8 字节（vs 16 字节）。
     // 768kHz×2ch×3s 缓冲下，内存占用从 ~72MB 降到 ~36MB；普通 192kHz×2×3s 从 ~18MB → ~9MB。
-    // u32 可表示 ~42 亿个 seek/clear，远超合理使用次数（折算到 1ms 一次也要 49 天）。
+    // 高位区分预读票号，低 31 位用于 seek 代次或队列版本。
     generation: u32,
     value: f32,
 }
 
 struct DecodeWorkerInput {
-    session_id: u64,
+    active: Arc<Mutex<Playing>>,
+    gapless: Arc<Gapless>,
     decoder: Box<dyn Decoder>,
-    path: PathBuf,
-    track_id: String,
-    info: StreamInfo,
     shared: Arc<PlaybackShared>,
     producer: Producer<QueuedSample>,
     event_bus: EventBus,
@@ -522,7 +535,7 @@ impl PlaybackEngine {
     ) -> Self {
         Self {
             event_bus,
-            session_id: Arc::new(AtomicU64::new(0)),
+            gapless: Arc::new(Gapless::new(None)),
             session: None,
             // 前端恢复设置之前保持静音，系统媒体键也不能绕过启动音量同步。
             volume: 0.0,
@@ -568,8 +581,9 @@ impl PlaybackEngine {
         // 避免 H-3 描述的「UI 显示在播但 worker 已退出」假象。
         let can_resume = transition_cancelled.is_none()
             && self.session.as_ref().is_some_and(|session| {
-                session.path == path
-                    && session.track_id == track_id
+                let active = session.active.lock();
+                active.path == path
+                    && active.track_id == track_id
                     && !session.shared.stopped.load(Ordering::Acquire)
                     && session
                         .decode_worker
@@ -585,7 +599,8 @@ impl PlaybackEngine {
             let mut pending_seek = None;
             if let Some(seconds) = start_seconds {
                 let session = self.session.as_ref().expect("can_resume implies session");
-                let seconds = clamp_seek_seconds(seconds, session.duration_seconds);
+                let seconds =
+                    clamp_seek_seconds(seconds, session.active.lock().info.duration_seconds);
                 let current = session.shared.progress_seconds();
                 if seconds == 0.0 || (seconds - current).abs() >= RESUME_SEEK_THRESHOLD_SECONDS {
                     pending_seek = Some(seconds);
@@ -671,12 +686,17 @@ impl PlaybackEngine {
             }
             return Err(BackendError::TransitionCancelled);
         }
-        let worker = match spawn_decode_worker(DecodeWorkerInput {
-            session_id: self.session_id.fetch_add(1, Ordering::AcqRel) + 1,
-            decoder,
+        let active = Arc::new(Mutex::new(Playing {
+            session_id: self.gapless.session_id.fetch_add(1, Ordering::AcqRel) + 1,
             path: path.clone(),
             track_id: track_id.clone(),
             info,
+            output_format: output_format.clone(),
+        }));
+        let worker = match spawn_decode_worker(DecodeWorkerInput {
+            active: active.clone(),
+            gapless: self.gapless.clone(),
+            decoder,
             shared: shared.clone(),
             producer,
             event_bus: self.event_bus.clone(),
@@ -703,9 +723,7 @@ impl PlaybackEngine {
             driver
         );
         self.session = Some(PlaybackSession {
-            path,
-            track_id: track_id.clone(),
-            duration_seconds,
+            active,
             shared,
             decode_worker: Some(worker),
             render_worker,
@@ -817,8 +835,7 @@ impl PlaybackEngine {
             return Ok(());
         };
 
-        let path = session.path.clone();
-        let track_id = session.track_id.clone();
+        let Playing { path, track_id, .. } = session.active.lock().clone();
         let seconds = session.shared.progress_seconds();
         let was_paused = session.shared.paused.load(Ordering::Acquire);
         if !self.stop_session() {
@@ -880,7 +897,8 @@ impl PlaybackEngine {
         };
 
         // F-3：钳制到 [0, duration-0.1]，避免 seek 到曲尾之后触发 decoder 失败或瞬间跳曲。
-        let seconds = clamp_seek_seconds(seconds, session.duration_seconds);
+        let active = session.active.lock();
+        let seconds = clamp_seek_seconds(seconds, active.info.duration_seconds);
         // 与失败回滚共用锁。覆盖尚未执行的跳转时保留实际位置，不能回滚到中间目标。
         let mut pending = session.shared.seek_request.lock();
         let prev_frames = pending.map_or_else(
@@ -901,9 +919,9 @@ impl PlaybackEngine {
         });
         session.shared.next_buffer_generation();
         self.event_bus.publish(PlayerEvent::Progress {
-            track_id: session.track_id.clone(),
+            track_id: active.track_id.clone(),
             seconds,
-            total: session.duration_seconds,
+            total: active.info.duration_seconds,
             output_latency: session.shared.output_latency_seconds(),
             output_stats: Some(session.shared.output_stats()),
         });
@@ -936,8 +954,7 @@ impl PlaybackEngine {
             return Ok(());
         };
 
-        let path = session.path.clone();
-        let track_id = session.track_id.clone();
+        let Playing { path, track_id, .. } = session.active.lock().clone();
         let seconds = session.shared.progress_seconds();
         let was_paused = session.shared.paused.load(Ordering::Acquire);
         if !self.stop_session() {
@@ -985,7 +1002,8 @@ impl PlaybackEngine {
 
     /// 仅当本次调用停止了活动会话时返回 true，避免在设备丢失或曲终后重新起播。
     fn stop_session(&mut self) -> bool {
-        self.session_id.fetch_add(1, Ordering::AcqRel);
+        let _change = self.gapless.suspend();
+        self.gapless.session_id.fetch_add(1, Ordering::AcqRel);
         let Some(mut session) = self.session.take() else {
             return false;
         };
@@ -1083,6 +1101,8 @@ impl PlaybackShared {
             .saturating_mul(seconds)
             .min(MAX_RING_BUFFER_SAMPLES);
         Self {
+            ticket: AtomicU32::new(0),
+            boundary_position: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             missing_frames: AtomicU64::new(0),
             over_peak_frames: AtomicU64::new(0),
@@ -1158,7 +1178,11 @@ impl PlaybackShared {
     }
 
     fn next_buffer_generation(&self) {
-        self.buffer_generation.fetch_add(1, Ordering::AcqRel);
+        self.buffer_generation
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                Some(n.wrapping_add(1) & !PREFETCH)
+            })
+            .unwrap();
     }
 
     fn progress_seconds(&self) -> f64 {
@@ -1199,35 +1223,23 @@ fn spawn_decode_worker(input: DecodeWorkerInput) -> Result<JoinHandle<()>> {
     let spawned = thread::Builder::new()
         .name("seraph-decode".into())
         .spawn(move || {
-            let DecodeWorkerInput {
+            let shared = input.shared.clone();
+            let event_bus = input.event_bus.clone();
+            let active = input.active.clone();
+            // F-5：解码栈（symphonia/ffmpeg 等）对畸形文件可能 panic；catch_unwind 兜底，
+            // panic 时同 Err 分支处理，避免 stopped 不置位导致 UI 永久停在「播放中」假状态。
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_decode_worker(input)))
+                    .unwrap_or_else(|_| {
+                        Err(BackendError::Internal("decode worker panicked".into()))
+                    });
+            let Playing {
                 session_id,
-                decoder,
                 path,
                 track_id,
                 info,
-                shared,
-                producer,
-                event_bus,
-                start_seconds,
-                dsp,
-                is_dsd,
-            } = input;
-            // F-5：解码栈（symphonia/ffmpeg 等）对畸形文件可能 panic；catch_unwind 兜底，
-            // panic 时同 Err 分支处理，避免 stopped 不置位导致 UI 永久停在「播放中」假状态。
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_decode_worker(
-                    decoder,
-                    &track_id,
-                    &info,
-                    &shared,
-                    producer,
-                    &event_bus,
-                    start_seconds,
-                    &dsp,
-                    is_dsd,
-                )
-            }))
-            .unwrap_or_else(|_| Err(BackendError::Internal("decode worker panicked".into())));
+                ..
+            } = active.lock().clone();
             shared.decode_complete.store(true, Ordering::Release);
             end_buffering(&shared, &event_bus);
             if let Err(err) = result {
@@ -1318,21 +1330,14 @@ impl DspWorkerSession {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_decode_worker(
-    mut decoder: Box<dyn Decoder>,
-    track_id: &str,
-    info: &StreamInfo,
-    shared: &Arc<PlaybackShared>,
-    mut producer: Producer<QueuedSample>,
-    event_bus: &EventBus,
-    start_seconds: f64,
-    dsp: &DspControl,
-    is_dsd: bool,
-) -> Result<()> {
+fn run_decode_worker(mut input: DecodeWorkerInput) -> Result<()> {
+    let shared = &input.shared.clone();
+    let event_bus = &input.event_bus.clone();
+    let dsp = &input.dsp.clone();
+    let start_seconds = input.start_seconds;
     if start_seconds > 0.0 {
         // F-3：seek 失败降级为忽略（从头播放）+ warning，而非终止整曲。
-        if let Err(err) = decoder.seek(start_seconds) {
+        if let Err(err) = input.decoder.seek(start_seconds) {
             warn!("initial seek to {start_seconds:.3}s failed, starting from 0: {err}");
             let mut pending = shared.seek_request.lock();
             if let Some(newer) = pending.as_mut() {
@@ -1343,16 +1348,21 @@ fn run_decode_worker(
         }
     }
 
-    let input_rate = info.sample_rate.0.max(1);
-    let input_channels = usize::from(info.channels.0).max(1);
+    let mut current = input.active.lock().clone();
+    let input_rate = current.info.sample_rate.0.max(1);
+    let input_channels = usize::from(current.info.channels.0).max(1);
     // 持久化 sinc 重采样器：跨包保留 history，
     // 消除"每包独立计算 → 包边界 click"的旧 bug，并复用一份内存。
     let mut resampler =
         StatefulSincResampler::new(input_rate, shared.output_rate, shared.output_channels)
             .map_err(|err| BackendError::Internal(err.to_string()))?;
     // DSP 链会话：EQ + crossfeed，运行在解码线程，样本重采样到输出率/声道后就地处理。
-    let mut dsp_session =
-        DspWorkerSession::new(dsp, is_dsd, shared.output_rate, shared.output_channels);
+    let mut dsp_session = DspWorkerSession::new(
+        dsp,
+        input.is_dsd,
+        shared.output_rate,
+        shared.output_channels,
+    );
     let mut progress = ProgressTracker::new();
     let mut remap_scratch: Vec<f32> = Vec::new();
     let mut output_scratch: Vec<f32> = Vec::new();
@@ -1360,6 +1370,8 @@ fn run_decode_worker(
     // 外层 session 循环：解码到 EOF 后进入 drain；drain 期间若收到 seek 请求，
     // 回主循环重新 seek 并继续解码（H-3：避免曲尾回拖被误判为播放结束）。
     'session: loop {
+        let track_id = current.track_id.as_str();
+        let info = &current.info;
         shared.decode_complete.store(false, Ordering::Release);
         // ---- 主解码循环 ----
         loop {
@@ -1374,7 +1386,7 @@ fn run_decode_worker(
             let seek_request = shared.seek_request.lock().take();
             if let Some(request) = seek_request {
                 shared.decode_complete.store(false, Ordering::Release);
-                match decoder.seek(request.seconds) {
+                match input.decoder.seek(request.seconds) {
                     // seek 后 resampler 内部 history 已属过去时间段，必须 reset
                     // 坑 1：DSP 滤波器状态同样跨越了时间断点，一并清零避免跳转点杂音。
                     Ok(()) => {
@@ -1423,7 +1435,7 @@ fn run_decode_worker(
                 continue;
             }
 
-            if producer.slots() == 0 {
+            if input.producer.slots() == 0 {
                 publish_progress_if_due(
                     track_id,
                     shared,
@@ -1435,7 +1447,8 @@ fn run_decode_worker(
                 continue;
             }
 
-            let Some(packet) = decoder
+            let Some(packet) = input
+                .decoder
                 .next_packet()
                 .map_err(|err| BackendError::UnsupportedFormat(err.to_string()))?
             else {
@@ -1451,7 +1464,7 @@ fn run_decode_worker(
                 &mut output_scratch,
             )?;
             // AUD-12：把这一包的缓冲还给解码器复用，不必每包重新分配
-            decoder.recycle(packet.samples);
+            input.decoder.recycle(packet.samples);
             // DSP 链：样本已是输出率/声道的 f32 交错，就地 EQ + crossfeed。
             dsp_session.process(dsp, &mut output_scratch);
             push_samples(
@@ -1461,7 +1474,7 @@ fn run_decode_worker(
                 track_id,
                 info.duration_seconds,
                 &mut progress,
-                &mut producer,
+                &mut input.producer,
             );
         }
 
@@ -1491,7 +1504,7 @@ fn run_decode_worker(
                     track_id,
                     info.duration_seconds,
                     &mut progress,
-                    &mut producer,
+                    &mut input.producer,
                 );
             }
         }
@@ -1499,30 +1512,65 @@ fn run_decode_worker(
         shared.decode_complete.store(true, Ordering::Release);
         // 共享流回调取走最后一帧时，设备可能尚未播放。等到预计播完再允许自动切歌销毁流。
         let mut tail_deadline = None;
+        let mut tail = Tail::default();
         // 注意：paused 时不 break（旧 bug #5：暂停 EOF 会把 ring 剩余样本吞掉），
         // 等用户 resume 或 stop 再前进。drain 期间命中 seek 请求则回主循环（H-3）。
         loop {
             if shared.stopped.load(Ordering::Acquire) {
                 return Ok(());
             }
+            if let Some(head) = tail.poll(&mut input, &current) {
+                current = input.active.lock().clone();
+                input.decoder = head.decoder;
+                dsp_session = head.dsp;
+                progress = ProgressTracker::new();
+                shared.decode_complete.store(false, Ordering::Release);
+                push_samples(
+                    &head.samples[head.offset..],
+                    shared,
+                    event_bus,
+                    &current.track_id,
+                    current.info.duration_seconds,
+                    &mut progress,
+                    &mut input.producer,
+                );
+                continue 'session;
+            }
             if shared.seek_request.lock().is_some() {
+                // 首帧刚被认领，控制线程在 poll 后结算并发起了新曲的 seek。
+                // 必须先接管已预读的解码器，不能把这次跳转发给旧曲。
+                if input.active.lock().session_id != current.session_id {
+                    continue;
+                }
                 // 留给主循环统一 take + decoder.seek + resampler.reset
                 continue 'session;
             }
-            if producer.slots() >= shared.max_buffer_samples {
+            if input.producer.slots() >= shared.max_buffer_samples {
+                if shared.ticket.load(Ordering::Acquire) == CROSSED
+                    || input.active.lock().session_id != current.session_id
+                {
+                    continue;
+                }
                 let now = Instant::now();
                 let deadline = tail_deadline.get_or_insert_with(|| now + shared.shared_tail_wait());
                 if now >= *deadline && !shared.paused.load(Ordering::Acquire) {
                     return Ok(());
                 }
             }
-            publish_progress_if_due(
-                track_id,
-                shared,
-                event_bus,
-                info.duration_seconds,
-                &mut progress,
-            );
+            {
+                let active = input.active.lock();
+                if active.session_id == current.session_id
+                    && shared.ticket.load(Ordering::Acquire) != CROSSED
+                {
+                    publish_progress_if_due(
+                        track_id,
+                        shared,
+                        event_bus,
+                        info.duration_seconds,
+                        &mut progress,
+                    );
+                }
+            }
             thread::sleep(QUEUE_SLEEP);
         }
     }

@@ -183,6 +183,7 @@ export function usePlayback() {
           outputStats: null,
           outputLatency: 0,
           currentTime: 0,
+          persistedCurrentTime: 0,
           recentTrackIds: withRecentTrack(state.recentTrackIds, trackId),
         };
       });

@@ -62,6 +62,7 @@ impl AppState {
         end: bool,
     ) -> Result<PlaybackQueuePreview, String> {
         let _gate = self.playback_control.lock();
+        let _change = self.audio.queue_change();
         let mut queue = self.playback_queue.write();
         queue.sleep = match (minutes, end) {
             (None, true) => {

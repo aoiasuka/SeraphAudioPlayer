@@ -50,6 +50,94 @@ impl Drop for Silence {
 
 #[test]
 #[ignore = "需要 Windows 共享音频输出设备"]
+fn seek_and_device_reopen_revalidate_the_preloaded_track() {
+    let file = Silence::new();
+    let state = AppState::new();
+    let device = seraph_audio::list_output_devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.is_default)
+        .unwrap();
+    state.audio.set_driver("direct".into()).unwrap();
+    state.sync_playback_queue(file.tracks("ABC"), 0, vec![], false, false);
+    state.play_current_track().unwrap();
+    let previous = state.audio.session_id();
+    std::thread::sleep(Duration::from_millis(60));
+    state.audio.seek(0.02).unwrap();
+    state
+        .run_playback_control(None, || {
+            state
+                .audio
+                .set_output_device(device.id)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert_ne!(state.audio.session_id(), previous);
+    state.handle_playback_ended("A", previous).unwrap();
+    let events = state.event_bus.subscribe();
+    state.edit_queue(QueueEdit::Prepend {
+        tracks: file.tracks("X"),
+    });
+    loop {
+        match events.recv_timeout(Duration::from_secs(4)).unwrap() {
+            PlayerEvent::PlaybackStarted { track_id } => {
+                assert_eq!(track_id, "X");
+                break;
+            }
+            PlayerEvent::PlaybackEnded { .. } => panic!("设备重建后应重新预读"),
+            _ => {}
+        }
+    }
+    state.stop_playback().unwrap();
+    assert_eq!(state.preview().next_track_id.as_deref(), Some("B"));
+    assert!(!events
+        .try_iter()
+        .any(|e| matches!(e, PlayerEvent::PlaybackStarted { .. })));
+}
+
+#[test]
+#[ignore = "需要 Windows 共享音频输出设备"]
+fn shared_stream_commits_once_and_timer_can_cancel_next_head() {
+    let file = Silence::new();
+    let state = AppState::new();
+    state.audio.set_driver("direct".into()).unwrap();
+    state.sync_playback_queue(file.tracks("ABC"), 0, vec![], false, false);
+    let events = state.event_bus.subscribe();
+    state.play_current_track().unwrap();
+    let previous = state.audio.session_id();
+    loop {
+        match events.recv_timeout(Duration::from_secs(4)).unwrap() {
+            PlayerEvent::PlaybackEnded { .. } => panic!("衔接成功时不应发布旧曲终事件"),
+            PlayerEvent::PlaybackStarted { track_id } if track_id == "B" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(state.audio.session_id(), previous + 1);
+    state.handle_playback_ended("A", previous).unwrap();
+    assert_eq!(state.preview().current_track_id.as_deref(), Some("B"));
+    assert_eq!(state.playback_queue.read().history, ["A", "B"]);
+    std::thread::sleep(Duration::from_millis(75));
+    state.set_sleep(None, true).unwrap();
+    loop {
+        match events.recv_timeout(Duration::from_secs(4)).unwrap() {
+            PlayerEvent::PlaybackStarted { .. } => panic!("定时停止不应启动 C"),
+            PlayerEvent::PlaybackEnded {
+                track_id,
+                session_id,
+            } => {
+                assert_eq!(track_id, "B");
+                state.handle_playback_ended(&track_id, session_id).unwrap();
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(*state.player_state.read(), PlayerState::Stopped);
+    assert_eq!(state.preview().next_track_id.as_deref(), Some("C"));
+}
+
+#[test]
+#[ignore = "需要 Windows 共享音频输出设备"]
 fn silent_transitions_through_decoder_buttons_and_smtc() {
     let file = Silence::new();
     for source in ["natural", "button", "smtc"] {
@@ -58,13 +146,15 @@ fn silent_transitions_through_decoder_buttons_and_smtc() {
         state.sync_playback_queue(file.tracks("ABC"), 0, vec![], false, false);
         let events = state.event_bus.subscribe();
         let finish = || loop {
-            if let PlayerEvent::PlaybackEnded {
-                track_id,
-                session_id,
-            } = events.recv_timeout(Duration::from_secs(5)).unwrap()
-            {
-                state.handle_playback_ended(&track_id, session_id).unwrap();
-                break;
+            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                PlayerEvent::PlaybackEnded {
+                    track_id,
+                    session_id,
+                } => {
+                    state.handle_playback_ended(&track_id, session_id).unwrap();
+                }
+                PlayerEvent::PlaybackStarted { track_id } if track_id != "A" => break,
+                _ => {}
             }
         };
         state.play_current_track().unwrap();
