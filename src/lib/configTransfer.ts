@@ -39,6 +39,8 @@ const PLAYER_SETTINGS_FIELDS: Record<string, "boolean" | "number" | "string"> = 
   loopMode: "boolean",
   currentDeviceId: "string",
   driverKind: "string",
+  replayGainMode: "string",
+  followCover: "boolean",
   activeView: "string",
   smtcEnabled: "boolean",
   rememberPlayback: "boolean",

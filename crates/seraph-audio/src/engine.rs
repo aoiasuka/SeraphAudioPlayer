@@ -9,6 +9,7 @@ pub(crate) use render::*;
 use crate::{
     backend::{BackendError, Result},
     device::{resolve_output_device, ResolvedOutputDevice},
+    replay_gain::{AppliedGain, ReplayGainMode, ReplayGainTags},
     spectrum::SpectrumTap,
 };
 use cpal::{
@@ -250,6 +251,16 @@ impl PlaybackController {
     /// 下发 DSP 链配置（EQ + crossfeed）。立即生效于正在播放的曲目（解码线程热更新）。
     pub fn set_dsp_settings(&self, settings: DspSettings) {
         self.dsp.set(settings);
+    }
+
+    pub fn set_replay_gain(&self, mode: ReplayGainMode) {
+        // 撤销仍在等待首帧的预读，避免预读和后续解码采用不同模式。
+        let _change = self.queue_change();
+        self.gapless.set_mode(mode);
+    }
+
+    pub fn applied_gain(&self, track_id: &str) -> Option<AppliedGain> {
+        self.gapless.applied_gain(track_id)
     }
 
     pub fn play_file(&self, path: PathBuf, track_id: String, start_seconds: f64) -> Result<()> {
@@ -751,8 +762,13 @@ impl PlaybackEngine {
         // DEV-01：设备与端点 ID 一次取齐，下面的独占渲染线程直接用这个端点 ID
         let (device, endpoint_id) = self.selected_output()?;
         let (sample_format, config) = select_output_config(&device, info, driver)?;
-        let exclusive_pref = (driver == OutputDriver::WasapiExclusive)
-            .then(|| exclusive_bit_preference(info, self.volume, &self.dsp.snapshot(), &config));
+        let exclusive_pref = (driver == OutputDriver::WasapiExclusive).then(|| {
+            if info.bit_depth.0 == 16 && self.gapless.mode() != ReplayGainMode::Off {
+                ExclusiveBitPreference::Prefer24BitWith16Fallback
+            } else {
+                exclusive_bit_preference(info, self.volume, &self.dsp.snapshot(), &config)
+            }
+        });
         let output_rate = config.sample_rate;
         let output_channels = usize::from(config.channels).max(1);
         let mut output_format = output_format_event(
@@ -940,8 +956,16 @@ impl PlaybackEngine {
     }
 
     pub fn set_output_device(&mut self, device_id: String) -> Result<()> {
+        self.set_output_device_with(&device_id, resolve_output_device)
+    }
+
+    fn set_output_device_with(
+        &mut self,
+        device_id: &str,
+        resolve: impl FnOnce(&str) -> Result<ResolvedOutputDevice>,
+    ) -> Result<()> {
         // DEV-01：校验 ID 与取设备是同一次枚举（此前两个函数各枚举一遍）
-        let resolved = resolve_output_device(&device_id)?;
+        let resolved = resolve(device_id)?;
         if self.selected_device_id.as_deref() == Some(resolved.id.as_str()) {
             return Ok(());
         }
@@ -1349,6 +1373,8 @@ fn run_decode_worker(mut input: DecodeWorkerInput) -> Result<()> {
     }
 
     let mut current = input.active.lock().clone();
+    let mut gain = input.gapless.gain_for(&current.track_id, &current.path);
+    input.gapless.note_gain(&current, gain);
     let input_rate = current.info.sample_rate.0.max(1);
     let input_channels = usize::from(current.info.channels.0).max(1);
     // 持久化 sinc 重采样器：跨包保留 history，
@@ -1447,7 +1473,7 @@ fn run_decode_worker(mut input: DecodeWorkerInput) -> Result<()> {
                 continue;
             }
 
-            let Some(packet) = input
+            let Some(mut packet) = input
                 .decoder
                 .next_packet()
                 .map_err(|err| BackendError::UnsupportedFormat(err.to_string()))?
@@ -1455,6 +1481,12 @@ fn run_decode_worker(mut input: DecodeWorkerInput) -> Result<()> {
                 break; // EOF → 进入 drain
             };
 
+            if gain.mode != input.gapless.mode() {
+                gain = input.gapless.gain_for(track_id, &current.path);
+                input.gapless.note_gain(&current, gain);
+            }
+            // 在声道转换和重采样前处理，滤波器尾部保留原样本的增益。
+            gain.apply(&mut packet.samples);
             adapt_samples_into(
                 &packet.samples,
                 input_channels,
@@ -1521,6 +1553,8 @@ fn run_decode_worker(mut input: DecodeWorkerInput) -> Result<()> {
             }
             if let Some(head) = tail.poll(&mut input, &current) {
                 current = input.active.lock().clone();
+                gain = head.gain;
+                input.gapless.note_gain(&current, gain);
                 input.decoder = head.decoder;
                 dsp_session = head.dsp;
                 progress = ProgressTracker::new();

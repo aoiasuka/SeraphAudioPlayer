@@ -62,6 +62,7 @@ export function useHydratePlayerStore() {
         }
       };
       if (isTauriRuntime()) {
+        await guard("响度均衡", () => invoke("set_replay_gain", { mode: restored.replayGainMode }));
         await guard("音量", () =>
           invoke("set_volume", { volume: restored.isMuted ? 0 : volumeToGain(restored.volume) })
         );

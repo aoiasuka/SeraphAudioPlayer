@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronDown, Disc3 } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { ChevronDown, Disc3, Palette } from "lucide-react";
+import { useCoverTheme } from "./coverTheme";
 import { coverSrc } from "@/lib/tauri";
 import { isStreamingTrack } from "@/components/pages/main-pages/trackFilters";
 import { useImmersiveStore, type ImmersiveMode } from "@/store/immersive";
@@ -30,14 +31,13 @@ function PlaybackStatus() {
   return <span className="immersive-status"><i aria-hidden="true" />{playing ? "播放中" : "已暂停"}</span>;
 }
 
-function RecordCover({ track }: { track: Track }) {
-  const src = coverSrc(track.cover);
+function RecordCover({ track, src, imageRef }: { track: Track; src: string; imageRef: RefObject<HTMLImageElement> }) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
   return (
     <div className="immersive-art">
       {src && !failed ? (
-        <img src={src} alt={`${track.album || track.title} · 专辑封面`} draggable={false} onError={() => setFailed(true)} />
+        <img ref={imageRef} crossOrigin={/^(asset:|https?:\/\/asset\.localhost\/)/i.test(src) ? "anonymous" : undefined}
+          src={src} alt={`${track.album || track.title} · 专辑封面`} draggable={false} onError={() => setFailed(true)} />
       ) : (
         <div className="immersive-art-fallback" role="img" aria-label="暂无专辑封面">
           <div className="immersive-vinyl"><Disc3 size={44} strokeWidth={1} /></div>
@@ -50,6 +50,9 @@ function RecordCover({ track }: { track: Track }) {
 
 export function ImmersivePlayer() {
   const track = usePlayerStore((s) => s.currentTrack());
+  const followCover = usePlayerStore((s) => s.followCover);
+  const src = coverSrc(track?.cover);
+  const { imageRef, theme } = useCoverTheme(src, followCover);
   const mode = useImmersiveStore((s) => s.mode);
   const setMode = useImmersiveStore((s) => s.setMode);
   const close = useImmersiveStore((s) => s.close);
@@ -92,6 +95,8 @@ export function ImmersivePlayer() {
   return (
     <section
       className="immersive-player"
+      data-follow-cover={followCover || undefined}
+      style={theme ?? undefined}
       aria-label="沉浸播放"
       onKeyDown={(event) => {
         // 新视图的按钮保留原生空格激活；空白区域仍使用全局播放快捷键。
@@ -106,6 +111,12 @@ export function ImmersivePlayer() {
           <span className="immersive-header-caption">NOW PLAYING <em>—</em> 沉浸播放</span>
         </div>
         <div className="immersive-header-right">
+          <button type="button" className="immersive-palette" aria-label="跟随封面配色"
+            title="跟随封面配色" aria-pressed={followCover}
+            onClick={() => usePlayerStore.setState({ followCover: !followCover })}>
+            <Palette size={15} strokeWidth={1.5} aria-hidden="true" />
+            <span>跟随封面配色</span>
+          </button>
           <div className="immersive-tabs" role="tablist" aria-label="沉浸播放模式">
             {([ ["lyrics", "封面 · 歌词"], ["analysis", "声学分析"] ] as const).map(([value, label]) => (
               <button key={value} id={`immersive-tab-${value}`} role="tab" aria-selected={mode === value} aria-controls={`immersive-panel-${value}`} tabIndex={mode === value ? 0 : -1} onKeyDown={switchTab} onClick={() => setMode(value)}>{label}</button>
@@ -118,7 +129,7 @@ export function ImmersivePlayer() {
       <div className={`immersive-body immersive-body-${mode}`}>
         <aside className="immersive-record" aria-label="当前曲目">
           {mode === "analysis" && <div className="immersive-record-heading"><span>NOW LISTENING</span><RecordPosition /></div>}
-          <RecordCover key={track.id} track={track} />
+          <RecordCover key={src} track={track} src={src} imageRef={imageRef} />
           {mode === "lyrics" && <div className="immersive-record-heading"><span className="immersive-source">{isStreamingTrack(track) ? "STREAMING RECORD" : "LOCAL RECORD"}</span><RecordPosition /></div>}
           <div className="immersive-record-meta">
             <h1 title={track.title}>{track.title}</h1>
@@ -136,13 +147,13 @@ export function ImmersivePlayer() {
             <ImmersiveLyrics track={track} showTranslation={showTranslation} largeLyrics={largeLyrics} onToggleTranslation={toggleTranslation} onToggleSize={toggleLargeLyrics} />
           ) : (
             <Suspense fallback={<div className="immersive-empty" role="status">正在打开声学分析…</div>}>
-              <LazyImmersiveAnalysis key={track.id} />
+              <LazyImmersiveAnalysis key={track.id} theme={theme} />
             </Suspense>
           )}
         </div>
       </div>
 
-      <ImmersiveTransport track={track} queueOpen={queueOpen} queueTriggerRef={queueTriggerRef} onOpenQueue={() => setQueueOpen(true)} />
+      <ImmersiveTransport track={track} accent={theme?.["--stamp"]} queueOpen={queueOpen} queueTriggerRef={queueTriggerRef} onOpenQueue={() => setQueueOpen(true)} />
       {queueOpen && <Suspense fallback={null}><LazyImmersiveQueue onClose={() => { setQueueOpen(false); queueTriggerRef.current?.focus(); }} /></Suspense>}
     </section>
   );

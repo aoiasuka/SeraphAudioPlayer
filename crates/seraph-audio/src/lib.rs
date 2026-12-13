@@ -6,6 +6,7 @@
 pub mod backend;
 pub mod device;
 pub mod engine;
+pub mod replay_gain;
 pub mod spectrum;
 
 pub use backend::BackendError;

@@ -44,7 +44,7 @@ function ActiveKaraokeLine({ words, lineEndMs }: { words: LyricWord[]; lineEndMs
       playing={isPlaying}
       lineEndMs={lineEndMs}
       sungColor="var(--stamp)"
-      unsungColor="rgba(181, 72, 42, 0.32)"
+      unsungColor="var(--lyric-unsung, rgba(181, 72, 42, 0.32))"
     />
   );
 }

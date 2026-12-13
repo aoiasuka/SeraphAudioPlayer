@@ -8,6 +8,7 @@
 use crate::state::{
     AppState, PlaybackQueuePreview, PlaybackQueueTrack, QueueSyncToken, TrackAdvance,
 };
+use seraph_audio::replay_gain::{AppliedGain, ReplayGainMode};
 use seraph_core::PlayerState;
 use std::path::PathBuf;
 use tauri::State;
@@ -189,6 +190,16 @@ pub async fn prev_track(state: State<'_, AppState>) -> IpcResult<()> {
     debug!("ipc::prev_track");
     let state = (*state).clone();
     run_blocking(move || state.advance_track(TrackAdvance::Previous)).await
+}
+
+#[tauri::command]
+pub fn set_replay_gain(state: State<'_, AppState>, mode: ReplayGainMode) {
+    state.audio.set_replay_gain(mode);
+}
+
+#[tauri::command]
+pub fn get_applied_gain(state: State<'_, AppState>, track_id: String) -> Option<AppliedGain> {
+    state.audio.applied_gain(&track_id)
 }
 
 #[tauri::command]

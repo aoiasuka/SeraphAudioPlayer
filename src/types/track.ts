@@ -105,6 +105,12 @@ export interface OnlineLyricsCandidate {
 
 export interface Track {
   id: string;
+  replayGain?: {
+    trackGain?: number;
+    trackPeak?: number;
+    albumGain?: number;
+    albumPeak?: number;
+  };
   contentFingerprint?: string;
   audioSpec?: {
     bitDepth: number | null;

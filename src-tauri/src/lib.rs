@@ -37,6 +37,8 @@ pub fn run() {
             ipc::playback::next_track,
             ipc::playback::prev_track,
             ipc::playback::set_volume,
+            ipc::playback::set_replay_gain,
+            ipc::playback::get_applied_gain,
             ipc::playback::select_output_device,
             ipc::playback::set_output_driver,
             ipc::playback::set_smtc_enabled,

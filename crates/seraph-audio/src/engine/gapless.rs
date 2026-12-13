@@ -2,11 +2,17 @@
 //! 控制线程与解码线程通过 plan 串行结算；回调只接触 PlaybackShared 的原子量。
 use super::*;
 use std::path::Path;
+use std::sync::atomic::AtomicU8;
 
 #[cfg(test)]
 mod tests;
 
 pub trait GaplessQueue: Send + Sync {
+    /// 只在解码线程读取，不依赖可能已经移动的队列游标。
+    fn replay_gain(&self, _id: &str, _path: &Path) -> ReplayGainTags {
+        ReplayGainTags::default()
+    }
+
     /// 只预留，不移动队列。返回下一首的 id 和路径。
     fn candidate(&self, current: &str, path: &Path) -> Option<(String, PathBuf)>;
     /// 与 candidate 之间若有队列写入，QueueChange 必已撤销此次预留。
@@ -30,6 +36,8 @@ const MAX_HEAD_SAMPLES: usize = 256 * 1024;
 pub(super) struct Gapless {
     pub session_id: AtomicU64,
     queue: Option<Arc<dyn GaplessQueue>>,
+    mode: AtomicU8,
+    applied: Mutex<Option<(u64, String, AppliedGain)>>,
     plan: Mutex<Plan>,
 }
 
@@ -60,8 +68,46 @@ impl Gapless {
         Self {
             session_id: AtomicU64::new(0),
             queue,
+            mode: AtomicU8::new(ReplayGainMode::Off as u8),
+            applied: Mutex::default(),
             plan: Mutex::default(),
         }
+    }
+
+    pub fn set_mode(&self, mode: ReplayGainMode) {
+        self.mode.store(mode as u8, Ordering::Release);
+    }
+
+    pub fn mode(&self) -> ReplayGainMode {
+        match self.mode.load(Ordering::Acquire) {
+            x if x == ReplayGainMode::Track as u8 => ReplayGainMode::Track,
+            x if x == ReplayGainMode::Album as u8 => ReplayGainMode::Album,
+            _ => ReplayGainMode::Off,
+        }
+    }
+
+    pub fn gain_for(&self, id: &str, path: &Path) -> AppliedGain {
+        let mode = self.mode();
+        let tags = self
+            .queue
+            .as_ref()
+            .filter(|_| mode != ReplayGainMode::Off)
+            .map(|queue| queue.replay_gain(id, path))
+            .unwrap_or_default();
+        tags.resolve(mode)
+    }
+
+    pub fn note_gain(&self, current: &Playing, gain: AppliedGain) {
+        let mut applied = self.applied.lock();
+        if self.session_id.load(Ordering::Acquire) == current.session_id {
+            *applied = Some((current.session_id, current.track_id.clone(), gain));
+        }
+    }
+
+    pub fn applied_gain(&self, id: &str) -> Option<AppliedGain> {
+        let applied = self.applied.lock();
+        let (session, track, gain) = applied.as_ref()?;
+        (*session == self.session_id.load(Ordering::Acquire) && track == id).then_some(*gain)
     }
 
     pub fn suspend(self: &Arc<Self>) -> QueueChange {
@@ -124,6 +170,7 @@ fn supported(path: &Path) -> bool {
 }
 
 pub(super) struct Head {
+    pub gain: AppliedGain,
     pub decoder: Box<dyn Decoder>,
     pub samples: Vec<f32>,
     pub offset: usize,
@@ -138,6 +185,7 @@ impl Head {
         layout: u32,
         output_channels: usize,
         control: &DspControl,
+        gain: AppliedGain,
     ) -> Option<Self> {
         if !supported(path) || !path.is_file() {
             return None;
@@ -162,7 +210,7 @@ impl Head {
         let target = (rate as usize / 4 * output_channels).min(MAX_HEAD_SAMPLES / 2);
         let mut samples = Vec::with_capacity(target);
         while samples.len() < target {
-            let Some(packet) = decoder.next_packet().ok()? else {
+            let Some(mut packet) = decoder.next_packet().ok()? else {
                 break;
             };
             if decoder.lossless_layout() != Some(layout)
@@ -173,6 +221,7 @@ impl Head {
             {
                 return None;
             }
+            gain.apply(&mut packet.samples);
             remap_channels_into(&packet.samples, channels, output_channels, &mut samples);
             decoder.recycle(packet.samples);
         }
@@ -182,6 +231,7 @@ impl Head {
         let mut dsp = DspWorkerSession::new(control, false, rate, output_channels);
         dsp.process(control, &mut samples);
         Some(Self {
+            gain,
             decoder: Box::new(decoder),
             samples,
             offset: 0,
@@ -243,7 +293,8 @@ impl Tail {
             let (id, path) = queue.candidate(&current.track_id, &current.path)?;
             drop(plan);
             let mut head = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Head::read(&path, current, layout, shared.output_channels, dsp)
+                let gain = gapless.gain_for(&id, &path);
+                Head::read(&path, current, layout, shared.output_channels, dsp, gain)
             }))
             .ok()
             .flatten()?;

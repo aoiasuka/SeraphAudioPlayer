@@ -78,9 +78,16 @@ fn flac(rate: u32, pcm: &[i32]) -> Vec<u8> {
     data
 }
 
-struct Tracks(Mutex<VecDeque<PathBuf>>);
+struct Tracks(Mutex<VecDeque<PathBuf>>, Vec<ReplayGainTags>);
 
 impl GaplessQueue for Tracks {
+    fn replay_gain(&self, id: &str, _: &Path) -> ReplayGainTags {
+        self.1
+            .get((id.as_bytes()[0] - b'a') as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
     fn candidate(&self, _: &str, _: &Path) -> Option<(String, PathBuf)> {
         let path = self.0.lock().front()?.clone();
         Some((path.file_stem()?.to_str()?.into(), path))
@@ -96,8 +103,20 @@ fn capture(
     frames: usize,
     edit: impl FnOnce(&Arc<Gapless>, &Tracks, &PlaybackShared),
 ) -> (Vec<f32>, Vec<PlayerEvent>) {
-    let tracks = Arc::new(Tracks(Mutex::new(rest.into())));
+    capture_with_gain(first, rest, frames, edit, ReplayGainMode::Off, vec![])
+}
+
+fn capture_with_gain(
+    first: PathBuf,
+    rest: Vec<PathBuf>,
+    frames: usize,
+    edit: impl FnOnce(&Arc<Gapless>, &Tracks, &PlaybackShared),
+    mode: ReplayGainMode,
+    tags: Vec<ReplayGainTags>,
+) -> (Vec<f32>, Vec<PlayerEvent>) {
+    let tracks = Arc::new(Tracks(Mutex::new(rest.into()), tags));
     let gapless = Arc::new(Gapless::new(Some(tracks.clone())));
+    gapless.set_mode(mode);
     let event_bus = EventBus::new();
     let events = event_bus.subscribe();
     let decoder = open_decoder(&first).unwrap();
@@ -158,6 +177,67 @@ fn capture(
     worker.join().unwrap();
     assert_eq!(remaining, 0, "输出尾部有多余样本");
     (output, events.try_iter().collect())
+}
+
+#[test]
+fn replay_gain_respects_pcm_boundaries_and_album_dynamics() {
+    let files = Files::new();
+    let frames = 17_003;
+    let a = files.write("a.wav", &wav(48000, &vec![2097152; frames * 2]));
+    let b = files.write("b.flac", &flac(48000, &vec![-1048576; frames * 2]));
+    let c = files.write("c.wav", &wav(48000, &vec![6291456; frames * 2]));
+    let d = files.write("d.wav", &wav(48000, &vec![1048576; frames * 2]));
+    let common = ReplayGainTags {
+        album_gain: Some(-3.),
+        album_peak: Some(0.25),
+        ..Default::default()
+    };
+    let tags = vec![
+        ReplayGainTags {
+            track_gain: Some(-6.),
+            ..common
+        },
+        ReplayGainTags {
+            track_gain: Some(6.),
+            track_peak: Some(0.125),
+            ..common
+        },
+        ReplayGainTags {
+            track_gain: Some(6.),
+            track_peak: Some(0.75),
+            ..Default::default()
+        },
+        ReplayGainTags::default(),
+    ];
+    let album = 10_f32.powf(-3. / 20.);
+    for (mode, expected) in [
+        (
+            ReplayGainMode::Track,
+            [
+                0.25 * 10_f32.powf(-0.3),
+                -0.125 * 10_f32.powf(0.3),
+                1.,
+                0.125,
+            ],
+        ),
+        (
+            ReplayGainMode::Album,
+            [0.25 * album, -0.125 * album, 1., 0.125],
+        ),
+        (ReplayGainMode::Off, [0.25, -0.125, 0.75, 0.125]),
+    ] {
+        let (output, _) = capture_with_gain(
+            a.clone(),
+            vec![b.clone(), c.clone(), d.clone()],
+            frames * 4,
+            |_, _, _| {},
+            mode,
+            tags.clone(),
+        );
+        for (i, sample) in output.iter().enumerate() {
+            assert_eq!(*sample, expected[i / (frames * 2)], "{mode:?} sample {i}");
+        }
+    }
 }
 
 fn compare(rate: u32, pcm: &[i32], cuts: [usize; 2]) -> Vec<f32> {

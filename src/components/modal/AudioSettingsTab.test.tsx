@@ -3,6 +3,8 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePlayerStore } from "@/store/player";
+import * as bridge from "@/lib/tauri";
+import type { Track } from "@/types/track";
 import { AudioSettingsTab } from "./AudioSettingsTab";
 
 const actions = {
@@ -25,7 +27,26 @@ describe("设置页 · 音频输出（UI-05）", () => {
       ],
     });
   });
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("切换专辑模式后显示解码端实际回退的来源和受峰值限制的增益", async () => {
+    vi.spyOn(bridge, "isTauriRuntime").mockReturnValue(true);
+    const invoke = vi.spyOn(bridge, "invoke").mockImplementation(async (command) => {
+      if (command === "get_applied_gain" && usePlayerStore.getState().replayGainMode === "album") {
+        return { mode: "album", source: "track", limited: true, missingPeak: false, db: 2.49877 };
+      }
+      return null;
+    });
+    usePlayerStore.setState({ playlist: [{ id: "local-test" } as Track] });
+    render(<AudioSettingsTab />);
+    const select = screen.getByLabelText("ReplayGain 响度均衡");
+    expect(select).toHaveValue("off");
+    fireEvent.change(select, { target: { value: "album" } });
+    expect(await screen.findByText(/\+2.50 dB · 回退到曲目 · 已按峰值限制/)).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("set_replay_gain", { mode: "album" });
+    expect(invoke).toHaveBeenCalledWith("get_applied_gain", { trackId: "local-test" });
+    expect(select).toHaveValue("album");
+  });
 
   it("显示当前驱动的说明与当前设备，默认设备带标记", () => {
     render(<AudioSettingsTab />);

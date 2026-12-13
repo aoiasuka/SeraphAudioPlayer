@@ -18,6 +18,7 @@ import type {
   PlayerStore,
   PlayerStoreGet,
   PlayerStoreSet,
+  ReplayGainMode,
 } from "./player/types";
 import { createUiActions } from "./player/uiActions";
 import { sanitizeExcludeRules } from "@/lib/lyrics/exclude";
@@ -106,6 +107,8 @@ function normalizeLyricsPosition(value: unknown) {
 export function migratePersistedPlayerState(persistedState: unknown) {
   const state = asRecord(persistedState);
   const volume = clampVolume(state.volume, 0.7);
+  const replayGainMode: ReplayGainMode =
+    state.replayGainMode === "track" || state.replayGainMode === "album" ? state.replayGainMode : "off";
   return {
     currentTrackIndex: Math.max(0, Math.trunc(finiteNumber(state.currentTrackIndex, 0))),
     persistedCurrentTrackId:
@@ -128,6 +131,8 @@ export function migratePersistedPlayerState(persistedState: unknown) {
         ? state.currentDeviceId
         : "",
     driverKind: migrateDriver(state.driverKind),
+    replayGainMode,
+    followCover: state.followCover === true,
     activeView: migrateView(state.activeView),
     // 旧版本无此字段时默认启用（与既有行为一致）
     smtcEnabled: state.smtcEnabled !== false,
@@ -210,6 +215,8 @@ export const usePlayerStore = create<PlayerStore>()(
         // 默认使用系统共享输出（兼容性最高，适合普通扬声器/蓝牙），
         // 已选过其它 driver 的老用户仍从持久化状态恢复自己的选择。
         driverKind: "direct",
+        replayGainMode: "off",
+        followCover: false,
         activeView: "local",
         smtcEnabled: true,
         rememberPlayback: true,
@@ -343,6 +350,8 @@ export const usePlayerStore = create<PlayerStore>()(
         userPlaylists: state.userPlaylists,
         currentDeviceId: state.preferredDeviceId || state.currentDeviceId,
         driverKind: state.driverKind,
+        replayGainMode: state.replayGainMode,
+        followCover: state.followCover,
         activeView: state.activeView,
         smtcEnabled: state.smtcEnabled,
         rememberPlayback: state.rememberPlayback,

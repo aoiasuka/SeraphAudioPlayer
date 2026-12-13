@@ -364,10 +364,14 @@ fn aud_01_failed_command_does_not_report_stopped_while_session_is_live() {
     let mut engine = PlaybackEngine::new(bus.clone());
     let shared = fake_live_session(&mut engine, missing_audio_path("aud01-live"));
 
-    // 无效设备 ID：校验发生在动会话之前
+    // 这里验证解析失败后会话与事件的语义。真实端点枚举由 device 模块单独测试，
+    // 避免在不同的短生命周期测试线程之间复用 CPAL 的进程级 COM 枚举器。
     let err = engine
-        .set_output_device("seraph-test:no-such-device".into())
+        .set_output_device_with("seraph-test:no-such-device", |_| {
+            Err(BackendError::DeviceNotFound)
+        })
         .expect_err("无效设备必须报错");
+    assert!(matches!(err, BackendError::DeviceNotFound));
     assert!(!shared.stopped.load(Ordering::Acquire), "会话不应被动到");
     publish_command_failure(&bus, &engine, &err);
     let events = rx.try_iter().collect::<Vec<_>>();

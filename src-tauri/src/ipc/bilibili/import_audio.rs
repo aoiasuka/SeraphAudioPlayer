@@ -129,12 +129,14 @@ pub(crate) async fn download_bilibili_track(
     // BILI-02：落盘后读一次真实的采样率与声道数（此前写死 Unknown / Stereo，
     // 杜比 5.1 也显示成 Stereo）。探测要打开并解析文件，放到阻塞线程；失败不影响导入。
     let probe_path = final_path.clone();
-    let probed = tauri::async_runtime::spawn_blocking(move || {
-        seraph_decoder::probe_stream_info(&probe_path).ok()
+    let (probed, replay_gain) = tauri::async_runtime::spawn_blocking(move || {
+        (
+            seraph_decoder::probe_stream_info(&probe_path).ok(),
+            crate::ipc::library::read_replay_gain(&probe_path),
+        )
     })
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_default();
     let mut track = track_from_resolved_audio(
         &ResolvedAudio {
             video,
@@ -145,6 +147,7 @@ pub(crate) async fn download_bilibili_track(
         ffmpeg_path.is_some(),
         probed.as_ref(),
     )?;
+    track.replay_gain = replay_gain;
     if !track.cover.is_empty() {
         track.cover = match crate::ipc::library::cache_bilibili_cover(app, &track.cover).await {
             Ok(cover) => cover,
@@ -863,6 +866,7 @@ pub(crate) fn track_from_resolved_audio(
         track_number: (page.naming == PageNaming::Part).then_some(page.number),
         disc_number: None,
         album_artist: None,
+        replay_gain: None,
         cover: video.pic.clone().unwrap_or_default(),
         format: format.clone(),
         bitdepth: format_bilibili_quality(&format, bitrate, &resolved.stream.kind, remuxed),

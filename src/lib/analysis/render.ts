@@ -52,9 +52,9 @@ const FALLBACK_COLORS: ArchiveColors = {
   goldDark: "#b48a12",
 };
 
-export function resolveArchiveColors(): ArchiveColors {
+export function resolveArchiveColors(scope?: Element | null): ArchiveColors {
   if (typeof window === "undefined") return FALLBACK_COLORS;
-  const style = getComputedStyle(document.documentElement);
+  const style = getComputedStyle(scope ?? document.documentElement);
   const read = (name: string, fallback: string) =>
     style.getPropertyValue(name).trim() || fallback;
   return {

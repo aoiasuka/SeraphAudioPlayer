@@ -14,6 +14,7 @@ use std::io::{Cursor, Read as _, Seek as _, SeekFrom};
 const MAX_DSD_ID3_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct DsdTags {
+    pub replay_gain: ReplayGainTags,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -56,6 +57,12 @@ pub(crate) fn dsd_tags_from_path(path: &Path) -> Option<DsdTags> {
     });
 
     Some(DsdTags {
+        replay_gain: parse_replay_gain(|key| {
+            let name = key.map_key(lofty::tag::TagType::Id3v2)?;
+            tag.extended_texts()
+                .find(|frame| frame.description.eq_ignore_ascii_case(name))
+                .map(|frame| frame.value.as_str())
+        }),
         title: tag.title().and_then(clean_metadata_text),
         artist: tag.artist().and_then(clean_metadata_text),
         album: tag.album().and_then(clean_metadata_text),

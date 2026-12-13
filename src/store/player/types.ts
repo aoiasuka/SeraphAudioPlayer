@@ -152,6 +152,8 @@ export interface BilibiliLoginQrState {
   message: string;
 }
 
+export type ReplayGainMode = "off" | "track" | "album";
+
 export interface PersistedPlayerState {
   currentTrackIndex: number;
   persistedCurrentTrackId: string | null;
@@ -168,6 +170,8 @@ export interface PersistedPlayerState {
   userPlaylists: UserPlaylist[];
   currentDeviceId: string;
   driverKind: DriverKind;
+  replayGainMode: ReplayGainMode;
+  followCover: boolean;
   activeView: LibraryView;
   smtcEnabled: boolean;
   // v0.4.2：记忆播放。关闭时启动不恢复上次曲目/位置，且不持久化播放进度。
@@ -262,6 +266,8 @@ export interface PlayerStore {
   preferredDeviceId: string;
   currentDeviceId: string;
   driverKind: DriverKind;
+  replayGainMode: ReplayGainMode;
+  followCover: boolean;
   activeView: LibraryView;
   smtcEnabled: boolean;
   rememberPlayback: boolean;

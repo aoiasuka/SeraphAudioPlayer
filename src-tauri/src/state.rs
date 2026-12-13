@@ -164,6 +164,14 @@ pub enum TrackAdvance {
 struct QueueSource(Arc<RwLock<PlaybackQueue>>);
 
 impl GaplessQueue for QueueSource {
+    fn replay_gain(
+        &self,
+        id: &str,
+        path: &std::path::Path,
+    ) -> seraph_audio::replay_gain::ReplayGainTags {
+        crate::ipc::library::playback_replay_gain(id, path)
+    }
+
     fn candidate(&self, current: &str, path: &std::path::Path) -> Option<(String, PathBuf)> {
         let mut queue = self.0.write();
         let playing = queue.current_track()?;

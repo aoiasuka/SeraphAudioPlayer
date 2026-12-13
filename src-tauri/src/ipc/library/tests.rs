@@ -8,6 +8,58 @@ use std::fs;
 
 mod deletion_tests;
 
+#[test]
+fn replay_gain_wav_import_backfill_and_snapshot_are_read_only() {
+    use id3::TagLike as _;
+    let dir = TestLibraryDir::new();
+    let path = dir.0.join("gain.wav");
+    let mut tag = id3::Tag::new();
+    for (name, value) in [
+        ("REPLAYGAIN_TRACK_GAIN", " +6.00 dB "),
+        ("REPLAYGAIN_TRACK_PEAK", "0.750000"),
+        ("replaygain_album_gain", "-3.25DB"),
+        ("REPLAYGAIN_ALBUM_PEAK", "1.01"),
+    ] {
+        tag.add_frame(id3::frame::ExtendedText {
+            description: name.into(),
+            value: value.into(),
+        });
+    }
+    let mut bytes = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    bytes.extend(48000_u32.to_le_bytes());
+    bytes.extend(96000_u32.to_le_bytes());
+    bytes.extend(b"\x02\0\x10\0data");
+    bytes.extend(96000_u32.to_le_bytes());
+    for _ in 0..48000 {
+        bytes.extend(24576_i16.to_le_bytes());
+    }
+    let mut id3 = vec![];
+    tag.write_to(&mut id3, id3::Version::Id3v24).unwrap();
+    bytes.extend(b"id3 ");
+    bytes.extend((id3.len() as u32).to_le_bytes());
+    bytes.extend(id3);
+    let len = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&len.to_le_bytes());
+    fs::write(&path, &bytes).unwrap();
+    let track = track_from_path(&path, None).unwrap();
+    let tags = ReplayGainTags {
+        track_gain: Some(6.),
+        track_peak: Some(0.75),
+        album_gain: Some(-3.25),
+        album_peak: Some(1.01),
+    };
+    assert_eq!(track.replay_gain, Some(tags));
+    assert_eq!(read_replay_gain(&path), Some(tags));
+    let mut old = track.clone();
+    old.replay_gain = None;
+    dir.storage().save(&[old], None).unwrap();
+    let old = dir.storage().load().unwrap();
+    assert_eq!(old[0].replay_gain, None);
+    dir.storage().save(&[track], Some(&old)).unwrap();
+    assert_eq!(dir.storage().load().unwrap()[0].replay_gain, Some(tags));
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
 fn import_batch(
     cached: Vec<ImportedTrack>,
     incoming: &[ImportedTrack],
@@ -856,6 +908,10 @@ fn extracts_dsd_id3_tags_and_cover() {
     tag.set_title("鳥の詩");
     tag.set_artist("Lia");
     tag.set_album("AIR");
+    tag.add_frame(id3::frame::ExtendedText {
+        description: "replaygain_track_gain".into(),
+        value: "-4.25 dB".into(),
+    });
     // DEC4-02：内嵌歌词（USLT，内容是 LRC 文本）
     tag.add_frame(id3::frame::Lyrics {
         lang: "jpn".into(),
@@ -879,6 +935,7 @@ fn extracts_dsd_id3_tags_and_cover() {
     drop(file);
 
     let tags = dsd_tags_from_path(&path).expect("dsd id3 tags");
+    assert_eq!(tags.replay_gain.track_gain, Some(-4.25));
     assert_eq!(tags.title.as_deref(), Some("鳥の詩"));
     assert_eq!(tags.artist.as_deref(), Some("Lia"));
     assert_eq!(tags.album.as_deref(), Some("AIR"));
@@ -1430,6 +1487,7 @@ fn test_imported_track(id: &str, path: &str, title: &str) -> ImportedTrack {
     ImportedTrack {
         content_fingerprint: None,
         audio_spec: None,
+        replay_gain: None,
         id: id.into(),
         title: title.into(),
         artist: "Artist".into(),

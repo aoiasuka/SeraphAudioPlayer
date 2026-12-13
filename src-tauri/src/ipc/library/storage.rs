@@ -48,6 +48,8 @@ pub(crate) struct TrackMetadata<'a> {
     content_fingerprint: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_spec: Option<&'a AudioSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_gain: Option<seraph_audio::replay_gain::ReplayGainTags>,
     title: &'a str,
     artist: &'a str,
     album: &'a str,
@@ -82,6 +84,7 @@ impl<'a> From<&'a ImportedTrack> for TrackMetadata<'a> {
             id: &track.id,
             content_fingerprint: track.content_fingerprint.as_deref(),
             audio_spec: track.audio_spec.as_ref(),
+            replay_gain: track.replay_gain,
             title: &track.title,
             artist: &track.artist,
             album: &track.album,

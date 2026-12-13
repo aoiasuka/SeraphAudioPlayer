@@ -19,6 +19,9 @@ pub struct ImportedTrack {
     /// 原始规格；旧展示字符串保留兼容，新增数据以数值字段为准。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_spec: Option<AudioSpec>,
+    /// None 表示旧库尚未读取，空对象表示已读且没有有效标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_gain: Option<ReplayGainTags>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -668,6 +671,7 @@ pub(crate) struct ProviderLyricLine {
 
 #[derive(Debug, Default)]
 pub(crate) struct ParsedAudioMetadata {
+    pub(crate) replay_gain: ReplayGainTags,
     pub(crate) title: Option<String>,
     pub(crate) artist: Option<String>,
     pub(crate) album: Option<String>,

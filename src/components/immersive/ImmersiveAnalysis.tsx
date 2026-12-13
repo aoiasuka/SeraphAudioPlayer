@@ -3,6 +3,7 @@ import type { FieldQualityMode } from "@/lib/analysis/fieldDensity";
 import { useAnalysisSettingsStore } from "@/store/analysisSettings";
 import { usePlayerStore } from "@/store/player";
 import { useImmersiveAnalysis } from "./useImmersiveAnalysis";
+import type { CoverTheme } from "./coverTheme";
 
 const QUALITY_MODES: readonly FieldQualityMode[] = ["auto", "high", "balanced", "eco"];
 const QUALITY_LABELS: Record<FieldQualityMode, string> = {
@@ -12,12 +13,12 @@ const QUALITY_LABELS: Record<FieldQualityMode, string> = {
   eco: "画质：节能",
 };
 
-export function ImmersiveAnalysis() {
+export function ImmersiveAnalysis({ theme }: { theme?: CoverTheme | null }) {
   const playing = usePlayerStore((s) => s.isPlaying);
   const qualityMode = useAnalysisSettingsStore((s) => s.fieldQualityMode);
   const setQualityMode = useAnalysisSettingsStore((s) => s.setFieldQualityMode);
   const [frozen, setFrozen] = useState(false);
-  const analysis = useImmersiveAnalysis(playing, frozen, qualityMode);
+  const analysis = useImmersiveAnalysis(playing, frozen, qualityMode, theme);
   const cycleQuality = () => {
     const next = QUALITY_MODES[(QUALITY_MODES.indexOf(qualityMode) + 1) % QUALITY_MODES.length];
     setQualityMode(next ?? "auto");

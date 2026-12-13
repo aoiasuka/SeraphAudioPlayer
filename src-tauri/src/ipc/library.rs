@@ -47,10 +47,11 @@ pub(crate) use lyrics::decode_lyric_bytes;
 pub(crate) use media_library::import_track_key;
 pub(crate) use media_library::{
     library_network_servers, library_references_path, mark_tracks_cache_missing_by_paths,
-    merge_tracks_into_cache, read_cached_track, replace_track_in_cache,
+    merge_tracks_into_cache, playback_replay_gain, read_cached_track, replace_track_in_cache,
 };
 pub(crate) use metadata::{
     color_pair, format_bitrate, format_channels, format_file_size, format_sample_rate,
+    read_replay_gain,
 };
 pub use online_covers::*;
 pub(crate) use remote_covers::cache_bilibili_cover;

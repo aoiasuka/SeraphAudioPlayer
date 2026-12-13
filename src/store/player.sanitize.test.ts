@@ -2,6 +2,16 @@
 import { describe, expect, it } from "vitest";
 import { migratePersistedPlayerState } from "@/store/player";
 
+it("响度均衡和跟随封面默认关闭，只恢复合法设置", () => {
+  for (const state of [{}, { replayGainMode: "invalid", followCover: "true" }]) {
+    expect(migratePersistedPlayerState(state)).toMatchObject({ replayGainMode: "off", followCover: false });
+  }
+  for (const replayGainMode of ["album", "track"]) {
+    const state = { replayGainMode, followCover: true };
+    expect(migratePersistedPlayerState(state)).toMatchObject(state);
+  }
+});
+
 /**
  * W-03:歌单元素级消毒的回归测试。
  * 坏元素以前能水合进 store,渲染期 `item.trackIds.includes(...)` 直接 TypeError 白屏。

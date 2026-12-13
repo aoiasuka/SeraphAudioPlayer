@@ -27,6 +27,7 @@ pub(crate) use reqwest::{
     Client,
 };
 pub(crate) use seraph_audio::list_output_devices;
+pub(crate) use seraph_audio::replay_gain::ReplayGainTags;
 pub(crate) use seraph_decoder::probe_stream_info;
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use serde_json::Value;

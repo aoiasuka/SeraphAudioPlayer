@@ -10,6 +10,7 @@ export function useWaveform(
     currentTime: number;
     isPlaying: boolean;
     enabled?: boolean;
+    accent?: string;
     previewTime?: number | null;
     dragging?: boolean;
     previewFromTime?: number;
@@ -21,6 +22,7 @@ export function useWaveform(
   const scheduleDrawRef = useRef<(() => void) | null>(null);
   const duration = track?.duration ?? 0;
   const trackId = track?.id;
+  const accent = options.accent;
 
   useEffect(() => {
     playbackRef.current = { currentTime, isPlaying, updatedAt: performance.now() };
@@ -37,7 +39,7 @@ export function useWaveform(
     const context = canvas.getContext("2d");
     if (!context) return;
     const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const stamp = getComputedStyle(canvas).getPropertyValue("--stamp").trim() || "#b5482a";
+    const stamp = accent || getComputedStyle(canvas).getPropertyValue("--stamp").trim() || "#b5482a";
     let raf = 0;
     let width = 0;
     let dpr = window.devicePixelRatio || 1;
@@ -125,7 +127,7 @@ export function useWaveform(
       motionQuery.removeEventListener("change", scheduleDraw);
       if (scheduleDrawRef.current === scheduleDraw) scheduleDrawRef.current = null;
     };
-  }, [canvasRef, trackId, duration, enabled]);
+  }, [canvasRef, trackId, duration, enabled, accent]);
 }
 
 export const WAVEFORM_SIDE_PADDING = RULER_SIDE_PADDING;

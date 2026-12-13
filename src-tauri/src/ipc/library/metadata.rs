@@ -1,5 +1,54 @@
 use super::prelude::*;
 
+pub(crate) fn parse_replay_gain<'a>(get: impl Fn(ItemKey) -> Option<&'a str>) -> ReplayGainTags {
+    let parse = |key, gain: bool| {
+        let text = get(key)?.trim_matches('\0').trim();
+        let number = if gain
+            && text
+                .get(text.len().saturating_sub(2)..)
+                .is_some_and(|unit| unit.eq_ignore_ascii_case("db"))
+        {
+            text[..text.len() - 2].trim_end()
+        } else {
+            text
+        };
+        number.parse::<f32>().ok()
+    };
+    ReplayGainTags {
+        track_gain: parse(ItemKey::ReplayGainTrackGain, true),
+        track_peak: parse(ItemKey::ReplayGainTrackPeak, false),
+        album_gain: parse(ItemKey::ReplayGainAlbumGain, true),
+        album_peak: parse(ItemKey::ReplayGainAlbumPeak, false),
+    }
+    .validated()
+}
+
+pub(crate) fn replay_gain_from_tags(tags: &[Tag]) -> ReplayGainTags {
+    parse_replay_gain(|key| tags.iter().find_map(|tag| tag.get_string(key)))
+}
+
+pub(crate) fn read_replay_gain(path: &Path) -> Option<ReplayGainTags> {
+    use lofty::{config::ParseOptions, probe::Probe};
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    match Probe::open(path)
+        .ok()?
+        .options(options)
+        .guess_file_type()
+        .ok()?
+        .read()
+    {
+        Ok(file) => Some(replay_gain_from_tags(file.tags())),
+        Err(_) if seraph_decoder::is_dsd_file(path) => Some(
+            dsd_tags_from_path(path)
+                .map(|tags| tags.replay_gain)
+                .unwrap_or_default(),
+        ),
+        Err(_) => None,
+    }
+}
+
 pub(crate) fn parse_filename_metadata(stem: &str) -> FilenameMetadata {
     let normalized = strip_track_number_prefix(stem);
     let parts: Vec<String> = normalized

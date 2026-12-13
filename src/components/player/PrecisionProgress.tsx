@@ -7,7 +7,7 @@ import type { Track } from "@/types/track";
 
 const KEY_STEPS: Record<string, number> = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5, PageDown: -30, PageUp: 30 };
 
-export function PrecisionProgress({ track, enabled = true }: { track: Track; enabled?: boolean }) {
+export function PrecisionProgress({ track, enabled = true, accent }: { track: Track; enabled?: boolean; accent?: string }) {
   const currentTime = usePlayerStore((s) => s.currentTime);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const seek = usePlayerStore((s) => s.seek);
@@ -22,7 +22,7 @@ export function PrecisionProgress({ track, enabled = true }: { track: Track; ena
   const previewTime = dragTime ?? hoverTime;
   const currentLabel = formatSeconds(time);
   const durationLabel = duration ? formatSeconds(duration) : "--:--";
-  useWaveform(canvasRef, { track, currentTime: time, isPlaying: isPlaying && dragTime === null, enabled, previewTime, dragging: dragTime !== null, previewFromTime: currentTime });
+  useWaveform(canvasRef, { track, currentTime: time, isPlaying: isPlaying && dragTime === null, enabled, accent, previewTime, dragging: dragTime !== null, previewFromTime: currentTime });
 
   const timeAt = (clientX: number) => {
     const rect = trackRef.current?.getBoundingClientRect();

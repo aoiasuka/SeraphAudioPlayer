@@ -134,6 +134,7 @@ mod tests {
         ImportedTrack {
             content_fingerprint: None,
             audio_spec: None,
+            replay_gain: None,
             id: format!("bilibili-{id}-1"),
             title: id.to_string(),
             artist: "up".into(),

@@ -10,7 +10,8 @@ import { createAnalysisPerformance } from "@/lib/analysis/performance";
 import { createAnalysisSession, pollVisualizer } from "@/lib/analysis/polling";
 import { applyAnalysisFrame, createAnalysisView, stepAnalysisView } from "@/lib/analysis/view";
 import { ANALYSIS_BIN_COUNT, SPECTRUM_DB_FLOOR, LEVEL_DB_FLOOR } from "@/lib/analysis/types";
-import { binFreq, prepCanvas, resolveArchiveColors, spectrumBinFromX, type ArchiveColors, type SpectrumGeometry } from "@/lib/analysis/render";
+import { binFreq, prepCanvas, resolveArchiveColors, spectrumBinFromX, type SpectrumGeometry } from "@/lib/analysis/render";
+import type { CoverTheme } from "./coverTheme";
 import { formatSeconds } from "@/lib/format";
 import { isTauriRuntime } from "@/lib/tauri";
 import { usePlayerStore } from "@/store/player";
@@ -30,7 +31,7 @@ const TEXT_UPDATE_INTERVAL_MS = 125;
 const TRAIL_EXPIRE_MS = 1000 / 3;
 const MAX_TRAIL_SAMPLES = IMMERSIVE_FIELD_TRAIL_POOL_SIZE;
 
-export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityMode: FieldQualityMode = "auto") {
+export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityMode: FieldQualityMode = "auto", theme?: CoverTheme | null) {
   const [context] = useState(() => ({
     view: createAnalysisView(),
     sessionId: createAnalysisSession(),
@@ -55,7 +56,6 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
   const levelsTextRef = useRef<HTMLOutputElement>(null);
   const geometryRef = useRef<SpectrumGeometry>({ x0: 0, x1: 1 });
   const cursorRef = useRef<number | null>(null);
-  const colorsRef = useRef<ArchiveColors | null>(null);
   const playingRef = useRef(playing);
   const frozenRef = useRef(frozen);
   playingRef.current = playing;
@@ -72,7 +72,7 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
     let forceFull = true;
     let dirtySpectrum = true;
     const sizes = new Map<Element, { w: number; h: number }>();
-    const colors = (colorsRef.current ??= resolveArchiveColors());
+    const colors = resolveArchiveColors(spectrumRef.current);
     let spectrumMs = 0;
     let fieldMs = 0;
     let levelsMs = 0;
@@ -287,7 +287,7 @@ export function useImmersiveAnalysis(playing: boolean, frozen: boolean, qualityM
       window.removeEventListener("resize", onResize);
       if (scheduleRef.current === schedule) scheduleRef.current = undefined;
     };
-  }, [context]);
+  }, [context, theme]);
 
   useEffect(() => {
     context.quality.setMode(qualityMode);

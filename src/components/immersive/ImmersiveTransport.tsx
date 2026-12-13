@@ -5,8 +5,8 @@ import { PrecisionProgress } from "@/components/player/PrecisionProgress";
 import { usePlayerStore } from "@/store/player";
 import type { Track } from "@/types/track";
 
-export function ImmersiveProgress({ track }: { track: Track }) {
-  return <PrecisionProgress key={track.id} track={track} />;
+export function ImmersiveProgress({ track, accent }: { track: Track; accent?: string }) {
+  return <PrecisionProgress key={track.id} track={track} accent={accent} />;
 }
 
 function TransportButtons() {
@@ -48,6 +48,7 @@ function TrackActions({ track, queueOpen, queueTriggerRef, onOpenQueue }: Transp
 
 interface TransportProps {
   track: Track;
+  accent?: string;
   queueOpen: boolean;
   queueTriggerRef: RefObject<HTMLButtonElement>;
   onOpenQueue: () => void;
@@ -59,7 +60,7 @@ export function ImmersiveTransport(props: TransportProps) {
   const quality = track.bitdepth.startsWith(prefix) ? track.bitdepth.slice(prefix.length) : track.bitdepth;
   return (
     <footer className="immersive-transport">
-      <ImmersiveProgress key={track.id} track={track} />
+      <ImmersiveProgress key={track.id} track={track} accent={props.accent} />
       <div className="immersive-controls">
         <div className="immersive-quality" title={[track.format, quality, track.sampleRate].filter(Boolean).join(" · ")}><span>{track.format || "AUDIO"}</span><small>{quality || track.sampleRate || "—"}</small></div>
         <TransportButtons />

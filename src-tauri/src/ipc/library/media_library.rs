@@ -726,6 +726,7 @@ fn track_from_path_with_lyrics(
         .unwrap_or_default();
 
     Ok(ImportedTrack {
+        replay_gain: Some(audio_metadata.replay_gain),
         id: format!("local-{fingerprint}"),
         content_fingerprint: Some(fingerprint),
         audio_spec: Some(AudioSpec {
@@ -783,6 +784,7 @@ pub(crate) fn parse_audio_metadata_with_dsd_hint(
         // 艺术家/专辑/封面改由 dsd_tags 手动定位内嵌 ID3v2 解析，DSD 曲目
         // 不再落到「文件名当标题 + 无封面」。
         if let Some(tags) = dsd_tags_from_path(path) {
+            parsed.replay_gain = tags.replay_gain;
             parsed.title = tags.title;
             parsed.artist = tags.artist;
             parsed.album = tags.album;
@@ -804,6 +806,7 @@ pub(crate) fn parse_audio_metadata_with_dsd_hint(
     let duration = properties.duration().as_secs();
 
     let mut parsed = ParsedAudioMetadata {
+        replay_gain: replay_gain_from_tags(tagged_file.tags()),
         duration: (duration > 0).then_some(duration),
         bitrate: properties
             .audio_bitrate()
@@ -962,6 +965,19 @@ pub(crate) fn read_album_position(path: &Path) -> AlbumPosition {
             .map(|tags| (tags.track_number, tags.disc_number, tags.album_artist))
             .unwrap_or_default(),
     }
+}
+
+/// 首次后台补读完成前，正在解码的本地曲目按需读标签。快照锁不跨文件 I/O。
+pub(crate) fn playback_replay_gain(id: &str, path: &Path) -> ReplayGainTags {
+    let cached = LIBRARY_MEMORY
+        .read()
+        .as_ref()
+        .and_then(|library| library.get(id))
+        .filter(|track| Path::new(&track.path) == path)
+        .and_then(|track| track.replay_gain);
+    cached
+        .or_else(|| read_replay_gain(path))
+        .unwrap_or_default()
 }
 
 /// LIB5-01：v0.6.3 及更早导入的本地曲目没有音轨号、碟号、专辑艺术家。启动时一次性

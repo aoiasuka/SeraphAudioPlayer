@@ -31,19 +31,28 @@ pub(crate) fn backfill_content_fingerprints(app: &AppHandle) -> bool {
     let candidates: Vec<_> = snapshot
         .tracks
         .iter()
-        .filter(|track| needs_backfill(track))
-        .map(|track| (track.id.clone(), track.path.clone()))
+        .filter(|track| needs_backfill(track) || needs_gain(track))
+        .map(|track| (track.id.clone(), track.path.clone(), needs_backfill(track)))
         .collect();
     drop(snapshot);
     let mut changed = false;
     let mut processed = 0;
     for batch in candidates.chunks(512) {
         let mut values = HashMap::new();
-        for (id, path) in batch {
-            if let Ok(fresh) = track_from_path(Path::new(path), None) {
+        for (id, path, need_fingerprint) in batch {
+            if !need_fingerprint {
+                if let Some(tags) = read_replay_gain(Path::new(path)) {
+                    values.insert(id.as_str(), (path, None, None, Some(tags)));
+                }
+            } else if let Ok(fresh) = track_from_path(Path::new(path), None) {
                 values.insert(
                     id.as_str(),
-                    (path, fresh.content_fingerprint, fresh.audio_spec),
+                    (
+                        path,
+                        fresh.content_fingerprint,
+                        fresh.audio_spec,
+                        fresh.replay_gain,
+                    ),
                 );
             }
         }
@@ -52,7 +61,7 @@ pub(crate) fn backfill_content_fingerprints(app: &AppHandle) -> bool {
             processed,
             total = candidates.len(),
             read = values.len(),
-            "曲目指纹补扫"
+            "曲目指纹和 ReplayGain 标签补读"
         );
         if values.is_empty() {
             continue;
@@ -63,10 +72,17 @@ pub(crate) fn backfill_content_fingerprints(app: &AppHandle) -> bool {
         };
         let mut dirty = false;
         for track in &mut tracks {
-            let Some((path, fingerprint, spec)) = values.get(track.id.as_str()) else {
+            let Some((path, fingerprint, spec, gain)) = values.get(track.id.as_str()) else {
                 continue;
             };
-            if &track.path != *path || !needs_backfill(track) {
+            if &track.path != *path {
+                continue;
+            }
+            if needs_gain(track) && gain.is_some() {
+                track.replay_gain = *gain;
+                dirty = true;
+            }
+            if !needs_backfill(track) || fingerprint.is_none() {
                 continue;
             }
             if track.content_fingerprint.is_none() {
@@ -87,6 +103,10 @@ pub(crate) fn backfill_content_fingerprints(app: &AppHandle) -> bool {
         }
     }
     changed
+}
+
+fn needs_gain(track: &ImportedTrack) -> bool {
+    !track.cache_missing && !track.path.is_empty() && track.replay_gain.is_none()
 }
 
 pub(super) fn needs_backfill(track: &ImportedTrack) -> bool {
