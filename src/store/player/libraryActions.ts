@@ -3,7 +3,7 @@ import { emptyLyricDocument } from "@/lib/lyrics/document";
 import type { DeleteTracksResult, Track } from "@/types/track";
 import { trackIndexById } from "@/lib/trackIndex";
 import { resetNextIndexCache } from "./playbackActions";
-import { bumpPlayEpoch } from "./playEpoch";
+import { bumpPlayEpoch, preparingTrackId } from "./playEpoch";
 import { normalizePath, streamingSourceInput, trackMergeKey } from "./trackIdentity";
 import type { PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 
@@ -118,16 +118,22 @@ function dedupeTracksWithLiked(
 
   // 审2-R11：在原 liked 基础上做 id 迁移/合并，而不是只保留在场曲目——
   // 曲库分批加载/合并时不在当前 playlist 的收藏（如后端尚未返回的流媒体曲目）不再被丢弃。
-  const nextLiked: Record<string, boolean> = { ...liked };
-  const nextLikedAt: Record<string, number> = { ...likedAt };
+  let nextLiked = liked;
+  let nextLikedAt = likedAt;
   for (const track of playlist) {
     // 重复曲目合并后，存活条目按 mergeKey 继承 liked（保持既有语义）
     const key = trackMergeKey(track);
     if (liked[track.id] || likedByKey.has(key)) {
-      nextLiked[track.id] = true;
+      if (!nextLiked[track.id]) {
+        if (nextLiked === liked) nextLiked = { ...liked };
+        nextLiked[track.id] = true;
+      }
       // 收藏时间一并继承：取合并前各条目里最近的一次
       const at = Math.max(likedAt[track.id] ?? 0, likedAtByKey.get(key) ?? 0);
-      if (at > 0) nextLikedAt[track.id] = at;
+      if (at > 0 && nextLikedAt[track.id] !== at) {
+        if (nextLikedAt === likedAt) nextLikedAt = { ...likedAt };
+        nextLikedAt[track.id] = at;
+      }
     }
   }
 
@@ -453,7 +459,8 @@ export function createLibraryActions(
     // 删除意图立即取消挂起的重缓存播放和此前的曲库读取。
     libraryLoadSequence += 1;
     const currentId = get().currentTrack()?.id;
-    if (currentId && requested.has(currentId)) bumpPlayEpoch();
+    const preparing = preparingTrackId();
+    if ((currentId && requested.has(currentId)) || (preparing && requested.has(preparing))) bumpPlayEpoch();
 
     try {
       // Windows 音频解码器会占用文件，收到停止回执后才能执行物理删除。
@@ -507,7 +514,8 @@ export function createLibraryActions(
           currentTime: deletingCurrent ? 0 : state.currentTime,
           isPlaying: deletingCurrent ? false : state.isPlaying,
           persistedCurrentTrackId: playlist[currentTrackIndex]?.id ?? null,
-          persistedCurrentTime: deletingCurrent ? 0 : state.currentTime,
+          persistedCurrentTime: 0,
+          systemResume: deletingCurrent ? null : state.systemResume,
           recentTrackIds: state.recentTrackIds.filter((id) => !deleted.has(id)),
           liked,
           likedAt,
@@ -601,6 +609,9 @@ export function createLibraryActions(
         const restoredTrack = remapped >= 0 ? merged.playlist[remapped] ?? null : null;
         const shouldRestoreTime =
           state.rememberPlayback &&
+          state.playlist.length === 0 &&
+          state.persistedCurrentTime > 0 &&
+          state.persistedCurrentTrackId === restoredTrack?.id &&
           !state.isPlaying &&
           state.currentTime === 0 &&
           restoredTrack !== null;
@@ -617,10 +628,11 @@ export function createLibraryActions(
           currentTrackIndex: remapped >= 0 ? remapped : 0,
           persistedCurrentTrackId:
             (remapped >= 0 ? prevId : merged.playlist[0]?.id) ?? null,
-          ...(restoredTime !== null
-            ? { currentTime: restoredTime }
+          persistedCurrentTime: 0,
+          ...(restoredTime !== null && restoredTrack
+            ? { currentTime: restoredTime, systemResume: { trackId: restoredTrack.id, seconds: restoredTime } }
             : remapped < 0
-              ? { currentTime: 0, persistedCurrentTime: 0 }
+              ? { currentTime: 0, systemResume: null }
               : {}),
         };
       });
@@ -716,4 +728,3 @@ export function createLibraryActions(
   },
   };
 }
-

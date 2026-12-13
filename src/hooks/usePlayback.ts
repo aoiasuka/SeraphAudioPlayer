@@ -7,7 +7,7 @@ import { parseOutputFormatEvent, parseOutputStats } from "@/lib/outputChain";
 import type { Track } from "@/types/track";
 import { usePlayerStore } from "@/store/player";
 import { usePlayerEvents } from "@/hooks/usePlayerEvents";
-import { bumpPlayEpoch } from "@/store/player/playEpoch";
+import { bumpPlayEpoch, preparingTrackId } from "@/store/player/playEpoch";
 import { resetNextIndexCache, seekGuard, withRecentTrack } from "@/store/player/playbackActions";
 import { syncPlaybackQueue } from "@/store/player/queueSync";
 import { cacheTrackLyrics } from "@/store/player/lyricsCache";
@@ -36,6 +36,7 @@ export function usePlayback() {
   const recentTrackIds = usePlayerStore((s) => s.recentTrackIds);
   const shuffleMode = usePlayerStore((s) => s.shuffleMode);
   const loopMode = usePlayerStore((s) => s.loopMode);
+  const systemResume = usePlayerStore((s) => s.systemResume);
   const playScope = usePlayerStore((s) => s.playScope);
   const currentTrack = usePlayerStore((s) => s.currentTrack());
 
@@ -143,7 +144,7 @@ export function usePlayback() {
     }
 
     if (event.type === "playback_resumed") {
-      usePlayerStore.setState({ isPlaying: true });
+      usePlayerStore.setState({ isPlaying: true, systemResume: null });
       return;
     }
 
@@ -159,7 +160,7 @@ export function usePlayback() {
             : undefined;
       usePlayerStore.setState((state) => {
         const index = trackId ? trackIndexById(state.playlist).get(trackId) ?? -1 : -1;
-        const playing = event.type === "playback_started" ? { isPlaying: true } : {};
+        const playing = event.type === "playback_started" ? { isPlaying: true, systemResume: null } : {};
         if (index < 0 || !trackId) return playing;
         // PlaybackStarted 也带曲目身份：即使遗漏 TrackChanged，歌词仍能跟随起播。
         if (event.type === "playback_started" && index === state.currentTrackIndex) {
@@ -168,6 +169,7 @@ export function usePlayback() {
         resetNextIndexCache();
         return {
           ...playing,
+          systemResume: null,
           currentTrackIndex: index,
           outputFormat: null,
           outputStats: null,
@@ -183,12 +185,13 @@ export function usePlayback() {
       // 自然结束才归零。播放状态由后续的停止或自动切歌事件决定。
       if ((event.track_id ?? event.trackId) === usePlayerStore.getState().currentTrack()?.id) {
         seekGuard.until = 0;
-        usePlayerStore.setState({ currentTime: 0, outputLatency: 0 });
+        usePlayerStore.setState({ currentTime: 0, outputLatency: 0, systemResume: null, persistedCurrentTime: 0 });
       }
       return;
     }
 
     if (event.type === "playback_paused" || event.type === "playback_stopped") {
+      if (preparingTrackId()) bumpPlayEpoch();
       usePlayerStore.setState(event.type === "playback_stopped"
         ? { isPlaying: false, outputFormat: null, outputStats: null, outputLatency: 0 }
         : { isPlaying: false });
@@ -245,5 +248,5 @@ export function usePlayback() {
 
       console.warn("Failed to sync playback queue", err);
     });
-  }, [playlist, playScope, currentTrackIndex, recentTrackIds, shuffleMode, loopMode]);
+  }, [playlist, playScope, currentTrackIndex, recentTrackIds, shuffleMode, loopMode, systemResume]);
 }

@@ -1,8 +1,8 @@
 /**
  * 应用配置一键导出 / 导入（v0.4.8 设置备份）。
  *
- * 导出：打包 localStorage 里的 persist store——播放偏好（仅设置字段，不含
- * 收藏/歌单/播放痕迹等个人数据）、EQ 与 DSP、声学分析设置——为一个 JSON。
+ * 导出：打包实时播放偏好（仅设置字段，不含
+ * 收藏/歌单/播放痕迹等个人数据）、已保存的 EQ 与 DSP、声学分析设置。
  * 导入：结构校验后先暂存 sessionStorage 并重载界面；下次启动最早阶段
  * （main.tsx 首个 import 的 boot 模块调用 applyPendingConfigImport）才写回
  * localStorage——绕开 player persist 300ms 防抖在 pagehide flush 时用旧状态
@@ -116,11 +116,15 @@ export interface ConfigExportFile {
 }
 
 /** 打包当前设置为导出 JSON 文本；一个 store 都没有（异常环境）返回 null */
-export function buildConfigExport(now = new Date()): string | null {
+export function buildConfigExport(now = new Date(), player?: Record<string, unknown>): string | null {
   if (typeof window === "undefined") return null;
   const stores: Record<string, PersistedEnvelope> = {};
   for (const key of CONFIG_STORE_KEYS) {
     const envelope = parseEnvelope(window.localStorage.getItem(key));
+    if (key === PLAYER_STATE_KEY && player) {
+      stores[key] = { state: pickPlayerSettings(player), version: envelope?.version };
+      continue;
+    }
     if (!envelope) continue;
     stores[key] =
       key === PLAYER_STATE_KEY

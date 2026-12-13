@@ -114,13 +114,16 @@ export function buildTrackMenuEntries(
       onSelect: () => {
         const live = usePlayerStore.getState();
         if (live.currentTrack()?.id === track.id) {
+          if (!live.isPlaying && options.scope?.trackIds.includes(track.id)) {
+            usePlayerStore.setState({ playScope: options.scope });
+          }
           live.togglePlayback();
           return;
         }
         // L-16：菜单开着时 playlist 可能已变（批量导入/删除），打开瞬间的
         // 快照 index 会错位播错歌——执行时按 id 现查。
         const liveIndex = live.playlist.findIndex((item) => item.id === track.id);
-        if (liveIndex >= 0) live.loadTrack(liveIndex, { scope: options.scope });
+        if (liveIndex >= 0) live.loadTrack(liveIndex, { forcePlay: true, scope: options.scope });
       },
     },
     {
@@ -331,6 +334,7 @@ export function buildTrackGroupMenuEntries(
         // PLAY6-01：播完第一首接着播这一组，而不是曲库里的下一首
         if (liveIndex >= 0 && first) {
           live.loadTrack(liveIndex, {
+            forcePlay: true,
             scope: {
               key: `group:${first.id}`,
               label,

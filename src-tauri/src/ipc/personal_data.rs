@@ -10,11 +10,8 @@ static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonalData {
-    #[serde(default)]
     liked: BTreeMap<String, bool>,
-    #[serde(default)]
     liked_at: BTreeMap<String, u64>,
-    #[serde(default)]
     user_playlists: Vec<UserPlaylist>,
 }
 
@@ -137,6 +134,16 @@ mod tests {
         fs::write(dir.join("personal-data.json"), b"broken").unwrap();
         assert_eq!(load(&dir).unwrap(), Some(first));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn incomplete_snapshot_cannot_be_treated_as_an_explicit_clear() {
+        assert!(serde_json::from_str::<PersonalData>(r#"{}"#).is_err());
+        let empty = r#"{"liked":{},"likedAt":{},"userPlaylists":[]}"#;
+        assert_eq!(
+            serde_json::from_str::<PersonalData>(empty).unwrap(),
+            PersonalData::default()
+        );
     }
 
     #[test]

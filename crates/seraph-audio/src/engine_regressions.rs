@@ -67,7 +67,7 @@ fn bug_audit_07_resume_checks_selected_track_identity_and_preserves_position() {
         _stream: None,
     });
 
-    let resumed = engine.play_file(missing.clone(), "a".into(), None);
+    let resumed = engine.play_file_with_fallback(missing.clone(), "a".into(), None, 85.0);
     let position = shared.progress_seconds();
     let same_track_resumed = !shared.paused.load(Ordering::Acquire);
     let _ = rx.try_iter().collect::<Vec<_>>();

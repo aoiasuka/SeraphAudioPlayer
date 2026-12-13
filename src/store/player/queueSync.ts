@@ -53,7 +53,7 @@ function sameQueueState(a: PlayerStore, b: PlayerStore) {
   return a.playlist === b.playlist && a.playScope === b.playScope &&
     a.currentTrackIndex === b.currentTrackIndex &&
     a.recentTrackIds === b.recentTrackIds && a.shuffleMode === b.shuffleMode &&
-    a.loopMode === b.loopMode;
+    a.loopMode === b.loopMode && a.systemResume === b.systemResume;
 }
 
 /** 重新建立桌面连接或重置 store 后，使下一次同步发送完整快照。 */
@@ -123,7 +123,7 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
     recentTrackIds: state.recentTrackIds,
     shuffleMode: state.shuffleMode,
     loopMode: state.loopMode,
-    sync: { clientId, revision, sequence: requestSequence },
+    sync: { clientId, revision, sequence: requestSequence, resume: state.systemResume },
   };
   const send = (full: boolean) => invoke<PlaybackQueuePreview>("sync_playback_queue", {
     ...args, ...(full ? { tracks } : {}),

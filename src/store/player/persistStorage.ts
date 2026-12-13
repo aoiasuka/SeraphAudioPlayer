@@ -2,11 +2,7 @@ import type { PersistStorage } from "zustand/middleware";
 import type { PersistedPlayerState } from "./types";
 import { withBackendPersonalData } from "./backendPersonalData";
 
-// 审2-R1：水合门闩。store 使用 skipHydration，rehydrate 被 runWhenIdle 最长推迟 1.8s；
-// 空窗期内 zustand persist 对任何 set 都会无条件 setItem，此时内存里还是默认状态，
-// 落盘会把用户已持久化的收藏/歌单整个覆盖掉。ready 之前丢弃所有写入。
-// getItem 只会在 rehydrate 时被调用，因此在 getItem 里自动置位（直接调 rehydrate 的
-// 测试等场景也能解锁）；useHydratePlayerStore 里在 rehydrate 前还会显式置位兜底。
+// 只在播放器合并了旧档和加载期间的界面修改后才允许写入。
 export const hydrationGate = { ready: false };
 
 /**
@@ -16,7 +12,7 @@ export const hydrationGate = { ready: false };
  * - corrupt-backed-up：存档解析失败，原文已另存到 `<name>.corrupt` 再重置。
  * - corrupt-lost：存档解析失败且备份也写不进去。
  */
-export type PersistProblem = "write-failed" | "corrupt-backed-up" | "corrupt-lost";
+export type PersistProblem = "write-failed" | "read-failed" | "journal-invalid" | "corrupt-backed-up" | "corrupt-lost";
 export const persistProblems: {
   listener: ((problem: PersistProblem) => void) | null;
   pending: PersistProblem[];
@@ -90,7 +86,7 @@ export function createPlayerPersistStorage(): PersistStorage<PersistedPlayerStat
     }
   };
 
-  // 发现14：300ms trailing debounce，避免拖动音量滑块等高频 set 触发同步落盘 IO
+  // 首次变更后 300ms 写入最新快照，连续调节也不会无限推迟落盘。
   let pendingWrite: { name: string; value: { state: PersistedPlayerState; version?: number } } | null = null;
   let writeTimer: number | null = null;
 
@@ -110,11 +106,8 @@ export function createPlayerPersistStorage(): PersistStorage<PersistedPlayerStat
     window.addEventListener("pagehide", flushPendingWrite);
   }
 
-  return withBackendPersonalData({
+  const backend = withBackendPersonalData({
     getItem: (name) => {
-      // 审2-R1：getItem 只在 rehydrate 时被调用，读到即代表水合开始，自动打开写门闩
-      // （必须先于返回，version 迁移完成后的回写才能通过）。
-      hydrationGate.ready = true;
       const value = storage()?.getItem(name) ?? memoryStorage.get(name) ?? null;
       if (value === null) {
         lastValue = null;
@@ -151,8 +144,6 @@ export function createPlayerPersistStorage(): PersistStorage<PersistedPlayerStat
       }
     },
     setItem: (name, value) => {
-      // 审2-R1：未水合前的任何写入都只能是默认状态，落盘会覆盖用户数据，直接丢弃。
-      if (!hydrationGate.ready) return;
       if (
         lastValue &&
         lastValue.version === value.version &&
@@ -168,8 +159,7 @@ export function createPlayerPersistStorage(): PersistStorage<PersistedPlayerStat
         flushPendingWrite();
         return;
       }
-      if (writeTimer !== null) window.clearTimeout(writeTimer);
-      writeTimer = window.setTimeout(flushPendingWrite, 300);
+      writeTimer ??= window.setTimeout(flushPendingWrite, 300);
     },
     removeItem: (name) => {
       if (writeTimer !== null) {
@@ -181,6 +171,11 @@ export function createPlayerPersistStorage(): PersistStorage<PersistedPlayerStat
       storage()?.removeItem(name);
       memoryStorage.delete(name);
     },
-  }, () => reportProblem("write-failed"));
+  }, (problem) => reportProblem(problem ?? "write-failed"));
+  return {
+    ...backend,
+    setItem(name, value) {
+      if (hydrationGate.ready) return backend.setItem(name, value);
+    },
+  };
 }
-

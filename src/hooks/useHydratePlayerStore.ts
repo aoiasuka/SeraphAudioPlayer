@@ -6,12 +6,13 @@ import { useEqStore } from "@/store/eq";
 import { usePlayerStore } from "@/store/player";
 import { lyricsDisplayOptionsOf } from "@/store/player/lyricsActions";
 import {
-  hydrationGate,
   subscribePersistProblems,
   type PersistProblem,
 } from "@/store/player/persistStorage";
 
 const PERSIST_PROBLEM_TEXT: Record<PersistProblem, string> = {
+  "read-failed": "收藏与歌单暂时无法恢复，修改会暂存在本机，重启后将重试合并",
+  "journal-invalid": "收藏与歌单的待保存记录已损坏，已保留原文。请检查个人数据并导出备份",
   "write-failed":
     "播放器数据保存失败：请到「设置 → 系统集成」导出收藏与歌单备份，并检查应用数据目录和本地存储",
   "corrupt-backed-up":
@@ -26,7 +27,10 @@ export function useHydratePlayerStore() {
     let cancelLibraryLoad: (() => void) | undefined;
     const unlisteners: (() => void)[] = [];
     const libraryEventsReady = isTauriRuntime() ? Promise.all([
-      listen("seraph://library-updated", () => { void usePlayerStore.getState().loadBackendLibrary(); }),
+      listen("seraph://library-updated", () => {
+        // 水合前的变动会由启动加载读取，不能抢在恢复曲目 ID 之前首次选曲。
+        if (usePlayerStore.persist.hasHydrated()) void usePlayerStore.getState().loadBackendLibrary();
+      }),
       listen<string>("seraph://library-import-warning", (message) => usePlayerStore.getState().showNotification(message)),
     ].map((subscription) => subscription.then((unlisten) => {
       if (cancelled) unlisten();
@@ -36,8 +40,6 @@ export function useHydratePlayerStore() {
       usePlayerStore.getState().showNotification(PERSIST_PROBLEM_TEXT[problem], "error");
     });
     // 播放配置立即水合；只把曲库扫描留到空闲时，避免首个点击使用默认音量。
-    // 审2-R1：必须在 rehydrate 之前打开写门闩，version 迁移触发的回写才不会被丢弃
-    hydrationGate.ready = true;
     const hydration = usePlayerStore.persist.rehydrate();
     void Promise.resolve(hydration).then(async () => {
       if (cancelled) return;

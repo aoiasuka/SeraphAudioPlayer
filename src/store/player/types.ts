@@ -233,6 +233,8 @@ export interface PlayerStore {
   recentTrackIds: string[];
   isPlaying: boolean;
   currentTime: number;
+  /** 首次恢复后交给系统播放入口的起点，播放或重新选曲后失效。 */
+  systemResume: { trackId: string; seconds: number } | null;
   /** 引擎输出延迟（秒，Progress 事件携带）：歌词定位用 currentTime − outputLatency。不持久化。 */
   outputLatency: number;
   /** 本次播放实际打开的输出格式（引擎 output_format 事件）；右侧信号链显示用。不持久化。 */
@@ -248,6 +250,8 @@ export interface PlayerStore {
   likedAt: Record<string, number>;
   userPlaylists: UserPlaylist[];
   devices: OutputDevice[];
+  /** 已保存的选择，启动恢复失败时保留供重试。 */
+  preferredDeviceId: string;
   currentDeviceId: string;
   driverKind: DriverKind;
   activeView: LibraryView;

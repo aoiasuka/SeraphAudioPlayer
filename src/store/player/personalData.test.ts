@@ -34,6 +34,19 @@ describe("FE2-01 个人数据导出 / 导入", () => {
     expect(parsed.userPlaylists).toEqual([playlist("p1", ["a"])]);
   });
 
+  it("大曲库备份与原有缩进格式都能完整导回", () => {
+    const ids = Array.from({ length: 12000 }, (_, i) => "local-" + i.toString(16).padStart(64, "0"));
+    const data = {
+      liked: Object.fromEntries(ids.map((id) => [id, true])),
+      likedAt: Object.fromEntries(ids.map((id, i) => [id, 1700000000000 + i])),
+      userPlaylists: [playlist("路上", ids), playlist("周末", ids.slice(0, 5).reverse())],
+    };
+    const text = buildPersonalDataExport(data)!;
+    expect(new TextEncoder().encode(text).length).toBeGreaterThan(2 * 1024 * 1024);
+    expect(parsePersonalDataImport(text)).toEqual(data);
+    expect(parsePersonalDataImport(JSON.stringify(JSON.parse(text), null, 2))).toEqual(data);
+  });
+
   it("没有收藏也没有歌单时不导出", () => {
     expect(
       buildPersonalDataExport({ liked: { a: false }, likedAt: {}, userPlaylists: [] })

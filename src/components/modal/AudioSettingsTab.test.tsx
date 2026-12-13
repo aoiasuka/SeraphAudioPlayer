@@ -46,6 +46,15 @@ describe("设置页 · 音频输出（UI-05）", () => {
     expect(screen.getByRole("option", { name: "ASIO 专业驱动（未开放）" })).toBeDisabled();
   });
 
+  it("恢复失败后下拉框不默认选中第一项，可以重新选择同一个设备", () => {
+    usePlayerStore.setState({ currentDeviceId: "", preferredDeviceId: "dev-a" });
+    render(<AudioSettingsTab />);
+    const select = screen.getByLabelText("输出设备");
+    expect(select).toHaveValue("");
+    fireEvent.change(select, { target: { value: "dev-a" } });
+    expect(actions.selectDevice).toHaveBeenCalledWith("dev-a");
+  });
+
   it("刷新按钮按完整流程重新读取设备（不把点击事件当成选项传进去）", () => {
     render(<AudioSettingsTab />);
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));

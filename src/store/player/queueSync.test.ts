@@ -56,11 +56,17 @@ describe("后端下一首预览", () => {
   it.each(["nextTrack", "playNextPreview"] as const)("%s 使用后端同一切歌入口", async (action) => {
     await syncPlaybackQueue(get, set);
     const loadTrack = vi.fn();
-    set({ loadTrack });
+    set({ loadTrack, isPlaying: true });
     get()[action]!();
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("next_track", undefined));
     expect(get().nextTrackPreview()?.id).toBe("c");
     expect(loadTrack).not.toHaveBeenCalled();
+  });
+
+  it("暂停时点击立即播放，使用已经预选的下一首起播", async () => {
+    await syncPlaybackQueue(get, set);
+    get().playNextPreview();
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("play", expect.objectContaining({ trackId: "c" })));
   });
 
   it("切歌后不显示上一首的预览，且忽略迟到的同步结果", async () => {

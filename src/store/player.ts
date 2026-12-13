@@ -10,7 +10,8 @@ import {
   sanitizeLikedAt,
   sanitizeUserPlaylists,
 } from "./player/personalData";
-import { createPlayerPersistStorage } from "./player/persistStorage";
+import { rebasePersonalData } from "./player/personalJournal";
+import { createPlayerPersistStorage, hydrationGate } from "./player/persistStorage";
 import { createStreamingActions } from "./player/streamingActions";
 import type {
   BilibiliMultiPageMode,
@@ -168,6 +169,9 @@ export function migratePersistedPlayerState(persistedState: unknown) {
   };
 }
 
+const storage = createPlayerPersistStorage();
+let beforeHydration: PlayerStore | undefined;
+
 export const usePlayerStore = create<PlayerStore>()(
   persist(
     (set, get) => {
@@ -185,6 +189,7 @@ export const usePlayerStore = create<PlayerStore>()(
         recentTrackIds: [],
         isPlaying: false,
         currentTime: 0,
+        systemResume: null,
         outputLatency: 0,
         outputFormat: null,
         outputStats: null,
@@ -199,6 +204,7 @@ export const usePlayerStore = create<PlayerStore>()(
         // FE2-03：设备枚举完成前是空列表和空 ID（此前是一份演示设备，
         // 首次启动时设备菜单会短暂显示不存在的设备）。空 ID = 跟随系统默认设备。
         devices: [],
+        preferredDeviceId: "",
         currentDeviceId: "",
         // 默认使用系统共享输出（兼容性最高，适合普通扬声器/蓝牙），
         // 已选过其它 driver 的老用户仍从持久化状态恢复自己的选择。
@@ -275,14 +281,42 @@ export const usePlayerStore = create<PlayerStore>()(
     {
       name: "seraph-player-state",
       version: PERSIST_VERSION,
-      storage: createPlayerPersistStorage(),
+      storage,
+      onRehydrateStorage: (initial) => {
+        hydrationGate.ready = false;
+        beforeHydration ??= initial;
+        return (state) => {
+          beforeHydration = undefined;
+          if (!state) return;
+          hydrationGate.ready = true;
+          // 合并完成再回写，涵盖版本迁移和等待期间发生的操作。
+          const { name, version, partialize } = usePlayerStore.persist.getOptions();
+          storage.setItem(name!, { state: partialize!(state), version });
+        };
+      },
       skipHydration: true,
       migrate: migratePersistedPlayerState,
       // 同版本和缺版本的存储不会触发 migrate，所有水合都必须清洗字段。
-      merge: (persisted, current) => ({
-        ...current,
-        ...migratePersistedPlayerState(persisted),
-      }),
+      merge: (persisted, current) => {
+        const restored = migratePersistedPlayerState(persisted);
+        const initial = beforeHydration;
+        if (initial) {
+          // 仅覆盖等待期间有变化的设置，队列回执等非持久化字段不参与。
+          for (const key of Object.keys(restored) as (keyof typeof restored)[]) {
+            if (key === "liked" || key === "likedAt" || key === "userPlaylists") continue;
+            if (!Object.is(initial[key], current[key])) Object.assign(restored, { [key]: current[key] });
+          }
+          if (initial.liked !== current.liked || initial.likedAt !== current.likedAt ||
+              initial.userPlaylists !== current.userPlaylists) {
+            Object.assign(restored, rebasePersonalData(restored, initial, current));
+          }
+        }
+        return {
+          ...current, ...restored,
+          preferredDeviceId: restored.currentDeviceId,
+          currentDeviceId: current.currentDeviceId,
+        };
+      },
       partialize: (state) => ({
         currentTrackIndex: state.currentTrackIndex,
         // 发现1：持久化当前曲目 id；playlist 未加载（为空）时回退到已持久化的 id。
@@ -293,7 +327,9 @@ export const usePlayerStore = create<PlayerStore>()(
         // 播放进度按 5 秒粒度持久化：恢复误差 ≤5s，同时把播放中每秒 tick
         // 触发的 localStorage 写频率压到 1/5Hz
         persistedCurrentTime: state.rememberPlayback
-          ? Math.floor(Math.max(0, state.currentTime) / 5) * 5
+          ? state.playlist.length === 0 && state.currentTime === 0
+            ? state.persistedCurrentTime
+            : Math.floor(Math.max(0, state.currentTime) / 5) * 5
           : 0,
         recentTrackIds: state.recentTrackIds,
         volume: state.volume,
@@ -304,7 +340,7 @@ export const usePlayerStore = create<PlayerStore>()(
         liked: state.liked,
         likedAt: state.likedAt,
         userPlaylists: state.userPlaylists,
-        currentDeviceId: state.currentDeviceId,
+        currentDeviceId: state.preferredDeviceId || state.currentDeviceId,
         driverKind: state.driverKind,
         activeView: state.activeView,
         smtcEnabled: state.smtcEnabled,

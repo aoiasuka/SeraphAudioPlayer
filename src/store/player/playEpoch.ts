@@ -4,8 +4,19 @@
 // 而 playbackActions 已导入 outputActions 的 sendPlayCommand，反向导入会形成环。
 let playEpoch = 0;
 
-export function bumpPlayEpoch() {
+let preparingId: string | undefined;
+
+export function preparingTrackId() {
+  return preparingId;
+}
+
+export function bumpPlayEpoch(preparing?: string) {
+  preparingId = preparing;
   return ++playEpoch;
+}
+
+export function finishPreparing(epoch: number) {
+  if (epoch === playEpoch) preparingId = undefined;
 }
 
 export function currentPlayEpoch() {

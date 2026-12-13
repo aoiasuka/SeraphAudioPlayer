@@ -535,7 +535,7 @@ function UserPlaylistDetail({
                   }}
                   disabled={globalIndex < 0}
                   className="min-w-0 text-left disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label={`播放 ${track.title}`}
+                  aria-label={`选择 ${track.title}`}
                 >
                   <span className={`block truncate font-serif text-[13px] font-semibold leading-tight ${active ? "text-stamp" : "text-ink"}`}>
                     {track.title}
@@ -551,10 +551,10 @@ function UserPlaylistDetail({
                   <button
                     type="button"
                     onClick={() => {
-                      if (globalIndex >= 0) loadTrack(globalIndex, { scope: playScope });
+                      if (globalIndex >= 0) loadTrack(globalIndex, { forcePlay: true, scope: playScope });
                     }}
                     className="flex h-7 w-7 items-center justify-center text-ink3 hover:text-ink"
-                    aria-label="播放"
+                    aria-label={`播放 ${track.title}`}
                     title="播放"
                   >
                     <Play className="h-3.5 w-3.5" />

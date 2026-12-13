@@ -76,7 +76,7 @@ export function AudioSettingsTab() {
           <div>
             <h4 className="font-serif text-xs font-semibold text-ink">当前输出设备</h4>
             <p className="font-tw text-[10px] text-ink2">
-              {currentDevice?.name ?? (currentDeviceId || "正在读取设备…")}
+              {currentDevice?.name ?? (currentDeviceId || (devices.length ? "尚未确认输出设备，请重新选择" : "正在读取设备…"))}
             </p>
           </div>
           <button
@@ -93,6 +93,7 @@ export function AudioSettingsTab() {
           aria-label="输出设备"
           className="w-full bg-card border-[1.5px] border-ink p-2 font-tw text-xs text-ink focus:outline-none focus:border-stamp"
         >
+          {!currentDeviceId && <option value="" disabled>请选择输出设备</option>}
           {devices.map((device) => (
             <option key={device.id} value={device.id}>
               {device.name}

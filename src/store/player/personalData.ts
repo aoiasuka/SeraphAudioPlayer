@@ -9,8 +9,22 @@ import type { UserPlaylist } from "@/types/track";
 
 export const PERSONAL_DATA_KIND = "seraph-personal-data";
 export const PERSONAL_DATA_VERSION = 1;
-/** 与后端 `MAX_CONFIG_FILE_BYTES` 同口径（复用 import_app_config 读文件）。 */
-const MAX_PERSONAL_DATA_CHARS = 2 * 1024 * 1024;
+// 主档上限 16 MiB，备份额外容纳版本信息和旧版缩进。
+const MAX_PERSONAL_DATA_BYTES = 16 * 1024 * 1024;
+const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
+
+function checkBackupSize(text: string) {
+  if (text.length > MAX_BACKUP_BYTES || new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES) {
+    throw new Error("个人数据文件过大（超过 32 MiB）");
+  }
+}
+
+export function checkPersonalDataSize({ liked, likedAt, userPlaylists }: PersonalData) {
+  const text = JSON.stringify({ version: 1, data: { liked, likedAt, userPlaylists } });
+  if (new TextEncoder().encode(text).byteLength > MAX_PERSONAL_DATA_BYTES) {
+    throw new Error("收藏与歌单超过主档容量上限（16 MiB）");
+  }
+}
 
 export interface PersonalData {
   liked: Record<string, boolean>;
@@ -84,28 +98,28 @@ export function buildPersonalDataExport(
   if (Object.keys(liked).length === 0 && data.userPlaylists.length === 0) {
     return null;
   }
-  return JSON.stringify(
-    {
-      kind: PERSONAL_DATA_KIND,
-      app: "Seraph Audio Player",
-      version: PERSONAL_DATA_VERSION,
-      exportedAt: now.toISOString(),
-      liked,
-      likedAt: Object.fromEntries(
-        Object.entries(data.likedAt).filter(([id]) => liked[id])
-      ),
-      userPlaylists: data.userPlaylists,
-    },
-    null,
-    2
-  );
+  const backup = {
+    liked,
+    likedAt: Object.fromEntries(
+      Object.entries(data.likedAt).filter(([id]) => liked[id])
+    ),
+    userPlaylists: data.userPlaylists,
+  };
+  checkPersonalDataSize(backup);
+  const content = JSON.stringify({
+    kind: PERSONAL_DATA_KIND,
+    app: "Seraph Audio Player",
+    version: PERSONAL_DATA_VERSION,
+    exportedAt: now.toISOString(),
+    ...backup,
+  });
+  checkBackupSize(content);
+  return content;
 }
 
 /** 抛出的 Error message 面向用户（中文），调用方直接展示。 */
 export function parsePersonalDataImport(text: string): PersonalData {
-  if (text.length > MAX_PERSONAL_DATA_CHARS) {
-    throw new Error("个人数据文件过大（超过 2 MB）");
-  }
+  checkBackupSize(text);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -126,7 +140,9 @@ export function parsePersonalDataImport(text: string): PersonalData {
   if (Object.keys(liked).length === 0 && userPlaylists.length === 0) {
     throw new Error("文件中没有可导入的收藏或歌单");
   }
-  return { liked, likedAt: sanitizeLikedAt(root.likedAt), userPlaylists };
+  const data = { liked, likedAt: sanitizeLikedAt(root.likedAt), userPlaylists };
+  checkPersonalDataSize(data);
+  return data;
 }
 
 export interface PersonalDataMergeResult extends PersonalData {

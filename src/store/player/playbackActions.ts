@@ -3,7 +3,7 @@ export { resetNextIndexCache } from "./browserPlayback";
 import { sendCommand, sendCommandAsync } from "./commands";
 import { ensurePlayableTrack, bilibiliImportErrorMessage } from "./bilibiliActions";
 import { sendPlayCommand } from "./outputActions";
-import { bumpPlayEpoch, currentPlayEpoch } from "./playEpoch";
+import { bumpPlayEpoch, currentPlayEpoch, finishPreparing } from "./playEpoch";
 import { playbackQueueTracks, syncPlaybackModes, syncPlaybackQueue } from "./queueSync";
 import type { PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 import { isTauriRuntime, normalizeIpcError } from "@/lib/tauri";
@@ -119,15 +119,14 @@ export function createPlaybackActions(
 
   // 卡片与下一首按钮、媒体键和自动续播使用同一份后端预选结果。
   playNextPreview: () => {
-    if (isTauriRuntime()) {
+    const next = get().nextTrackPreview();
+    if (!next) return;
+    if (isTauriRuntime() && get().isPlaying && !next.cacheMissing) {
       get().nextTrack();
       return;
     }
-    const next = get().nextTrackPreview();
-    if (!next) return;
-    const index = trackIndexById(get().playlist).get(next.id) ?? -1;
-    if (index < 0) return;
-    get().loadTrack(index);
+    const index = trackIndexById(get().playlist).get(next.id);
+    if (index !== undefined) get().loadTrack(index, { forcePlay: true });
   },
 
   togglePlayback: () => {
@@ -191,7 +190,9 @@ export function createPlaybackActions(
   nextTrack: () => {
     if (get().playlist.length === 0) return;
     if (!isTauriRuntime()) {
-      get().playNextPreview();
+      const next = get().nextTrackPreview();
+      const index = next && trackIndexById(get().playlist).get(next.id);
+      if (index != null) get().loadTrack(index);
       return;
     }
     // 审2-R6：切歌使上一次 seek 的抑制窗口失效，避免误吞新曲目开头的 Progress 事件
@@ -227,22 +228,26 @@ export function createPlaybackActions(
     // v0.4.4：双击曲目行强制起播（forcePlay）。此前单击在停止态只选中不播放，
     // 双击需要能从停止态直接播放，故用 shouldPlay 合并两种意图。
     const forcePlay = options?.forcePlay ?? false;
-    // 审2-R6：切歌使上一次 seek 的抑制窗口失效
-    seekGuard.until = 0;
     // 发现2：任何新的选曲都会使先前挂起的播放续体过期
-    const epoch = bumpPlayEpoch();
     const shouldPlay = get().isPlaying || forcePlay;
+    const waiting = shouldPlay && track.cacheMissing;
+    const epoch = bumpPlayEpoch(waiting ? track.id : undefined);
     // PLAY6-01：从哪个列表点的歌，就以那个列表为队列；没给范围时，曲目仍在
     // 现有范围内则保留，否则回到整个曲库。
     const candidate = options?.scope ?? get().playScope;
     const playScope = candidate && candidate.trackIds.includes(track.id) ? candidate : null;
-    set({
-      playScope,
-      currentTrackIndex: index,
-      currentTime: 0,
-      recentTrackIds: withRecentTrack(get().recentTrackIds, track.id),
-    });
-    resetNextIndexCache();
+    const select = (currentTrackIndex: number) => {
+      seekGuard.until = 0;
+      resetNextIndexCache();
+      set({
+        playScope, currentTrackIndex, currentTime: 0,
+        persistedCurrentTime: 0, systemResume: null,
+        recentTrackIds: withRecentTrack(get().recentTrackIds, track.id),
+      });
+    };
+    // 下载期间保留旧曲的选择、队列、进度与暂停能力。
+    const previousId = get().currentTrack()?.id;
+    if (!waiting) select(index);
     if (shouldPlay) {
       void ensurePlayableTrack(
         track,
@@ -253,11 +258,17 @@ export function createPlaybackActions(
             ),
           }));
         },
-        get().showNotification
+        (message) => { if (epoch === currentPlayEpoch()) get().showNotification(message); }
       )
         .then((playableTrack) => {
-          // 发现2：期间用户已切到别的曲目，丢弃过期续体
           if (epoch !== currentPlayEpoch()) return;
+          if (waiting) {
+            finishPreparing(epoch);
+            if (get().currentTrack()?.id !== previousId) return;
+            const liveIndex = trackIndexById(get().playlist).get(playableTrack.id);
+            if (liveIndex === undefined) return;
+            select(liveIndex);
+          }
           if (get().currentTrack()?.id !== playableTrack.id) return;
           // 审2-R2：复查回调下沉进 sendPlayCommand，内部 await 之后再核对一次
           void sendPlayCommand(playableTrack, get, set, () => get().currentTime, () =>
@@ -282,18 +293,10 @@ export function createPlaybackActions(
             });
         })
         .catch((err) => {
-          if (epoch !== currentPlayEpoch() || get().currentTrack()?.id !== track.id) return;
-
+          if (epoch !== currentPlayEpoch()) return;
+          finishPreparing(epoch);
           console.warn("Failed to prepare streaming track", err);
           get().showNotification(bilibiliImportErrorMessage(err), "error");
-          // 审2-R4：重缓存失败时复位播放态，避免 UI 停留在“播放中”而实际无声；
-          // 仅当播放意图仍指向本曲目时才复位，不影响用户随后切走的新播放。
-          if (
-            epoch === currentPlayEpoch() &&
-            get().currentTrack()?.id === track.id
-          ) {
-            set({ isPlaying: false });
-          }
         });
     } else {
       void syncPlaybackQueue(get, set).catch((err) => {
@@ -316,7 +319,7 @@ export function createPlaybackActions(
     seekGuard.until = Date.now() + 400;
     seekGuard.target = seconds;
     sendCommand("seek", { seconds });
-    set({ currentTime: seconds });
+    set({ currentTime: seconds, persistedCurrentTime: 0, systemResume: null });
   },
 
   tick: () => tickBrowserPlayback(set, get),

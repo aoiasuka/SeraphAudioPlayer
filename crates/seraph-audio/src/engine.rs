@@ -122,6 +122,7 @@ enum PlaybackCommand {
         track_id: String,
         /// F-16：`None` = 续播（不改变位置）；`Some(s)` = 指定位置播放（含 `Some(0.0)` 从头播）。
         start_seconds: Option<f64>,
+        fallback_seconds: f64,
     },
     Resume,
     Pause,
@@ -224,6 +225,22 @@ impl PlaybackController {
             path,
             track_id,
             start_seconds,
+            fallback_seconds: 0.0,
+        })
+    }
+
+    /// 系统播放入口只在新会话采用恢复值，暂停会话继续使用引擎精确时钟。
+    pub fn resume_or_open_file(
+        &self,
+        path: PathBuf,
+        track_id: String,
+        fallback_seconds: f64,
+    ) -> Result<()> {
+        self.send(PlaybackCommand::PlayFile {
+            path,
+            track_id,
+            start_seconds: None,
+            fallback_seconds,
         })
     }
 
@@ -296,7 +313,8 @@ fn dispatch_command(engine: &mut PlaybackEngine, command: PlaybackCommand) -> Re
             path,
             track_id,
             start_seconds,
-        } => engine.play_file(path, track_id, start_seconds),
+            fallback_seconds,
+        } => engine.play_file_with_fallback(path, track_id, start_seconds, fallback_seconds),
         PlaybackCommand::Resume => engine.resume(),
         PlaybackCommand::Pause => engine.pause(),
         PlaybackCommand::Stop => engine.stop(),
@@ -490,6 +508,16 @@ impl PlaybackEngine {
         track_id: String,
         start_seconds: Option<f64>,
     ) -> Result<()> {
+        self.play_file_with_fallback(path, track_id, start_seconds, 0.0)
+    }
+
+    fn play_file_with_fallback(
+        &mut self,
+        path: PathBuf,
+        track_id: String,
+        start_seconds: Option<f64>,
+        fallback_seconds: f64,
+    ) -> Result<()> {
         // F-19-1：ASIO 未实现，检查放在最前——避免先 stop 掉当前曲目再报 NotImplemented。
         if self.driver == OutputDriver::Asio {
             return Err(BackendError::NotImplemented);
@@ -564,7 +592,8 @@ impl PlaybackEngine {
         let (decoder, info) = opened?;
         let duration_seconds = info.duration_seconds;
         // F-3：起播位置钳制到 [0, duration-0.1]，避免 seek 到曲尾之后导致解码失败/瞬间跳曲。
-        let start_seconds = clamp_seek_seconds(start_seconds.unwrap_or(0.0), duration_seconds);
+        let start_seconds =
+            clamp_seek_seconds(start_seconds.unwrap_or(fallback_seconds), duration_seconds);
 
         // AUD-04：独占模式起不来（设备不支持源文件的声道数 / 采样率，或被别的程序独占）时，
         // 这一首自动退回共享模式——共享模式有声道重映射和重采样，基本都能放。

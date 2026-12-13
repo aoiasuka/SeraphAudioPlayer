@@ -10,6 +10,7 @@ import { invoke, normalizeIpcError } from "@/lib/tauri";
 import { usePlayerStore } from "@/store/player";
 import {
   buildPersonalDataExport,
+  checkPersonalDataSize,
   mergePersonalData,
   parsePersonalDataImport,
 } from "@/store/player/personalData";
@@ -38,7 +39,10 @@ export function SystemSettingsTab() {
 
   const exportConfig = async () => {
     try {
-      const content = buildConfigExport();
+      const state = usePlayerStore.getState();
+      const content = buildConfigExport(new Date(), {
+        ...state, currentDeviceId: state.preferredDeviceId || state.currentDeviceId,
+      });
       if (!content) {
         showNotification("没有可导出的设置");
         return;
@@ -97,7 +101,7 @@ export function SystemSettingsTab() {
         filters: [{ name: "Seraph 个人数据", extensions: ["json"] }],
       });
       if (!target) return;
-      await invoke("export_app_config", { path: target, content });
+      await invoke("export_app_config", { path: target, content, personalData: true });
       showNotification("收藏与歌单已导出");
     } catch (err) {
       console.warn("export personal data failed", err);
@@ -114,11 +118,12 @@ export function SystemSettingsTab() {
         filters: [{ name: "Seraph 个人数据", extensions: ["json"] }],
       });
       if (typeof selected !== "string" || !selected.trim()) return;
-      const text = await invoke<string>("import_app_config", { path: selected });
+      const text = await invoke<string>("import_app_config", { path: selected, personalData: true });
       const imported = parsePersonalDataImport(text);
       // 读文件期间用户可能又改了收藏：合并时取最新状态，只追加不覆盖。
       const { liked, likedAt, userPlaylists } = usePlayerStore.getState();
       const merged = mergePersonalData({ liked, likedAt, userPlaylists }, imported);
+      checkPersonalDataSize(merged);
       usePlayerStore.setState({
         liked: merged.liked,
         likedAt: merged.likedAt,

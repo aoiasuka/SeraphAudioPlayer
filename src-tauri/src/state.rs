@@ -74,6 +74,7 @@ struct PlaybackQueue {
     tracks: Vec<PlaybackQueueTrack>,
     index_by_id: HashMap<String, usize>,
     sync_token: Option<QueueSyncToken>,
+    consumed_resume_client: Option<String>,
     current_index: usize,
     recent_track_ids: Vec<String>,
     shuffle_mode: bool,
@@ -90,6 +91,15 @@ pub struct QueueSyncToken {
     pub client_id: String,
     pub revision: String,
     pub sequence: u64,
+    #[serde(default)]
+    resume: Option<QueueResume>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueResume {
+    track_id: String,
+    seconds: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,13 +234,16 @@ impl AppState {
     /// 系统入口恢复所选曲目：同一会话保留位置，选曲改变或会话结束则重新加载。
     pub fn play_current_track(&self) -> Result<(), String> {
         self.run_playback_control(Some(true), || {
-            let track = self.playback_queue.read().current_track().cloned();
-            let Some(track) = track else {
-                return Ok(());
+            let (track, start) = {
+                let mut queue = self.playback_queue.write();
+                let Some(track) = queue.current_track().cloned() else {
+                    return Ok(());
+                };
+                (track, queue.take_resume())
             };
             let result =
                 self.audio
-                    .play_file_at(PathBuf::from(&track.path), track.id.clone(), None);
+                    .resume_or_open_file(PathBuf::from(&track.path), track.id, start);
             *self.player_state.write() = if result.is_ok() {
                 PlayerState::Playing
             } else {
@@ -451,7 +464,30 @@ impl PlaybackQueue {
         }
     }
 
+    // 同一前端会话的元数据刷新不能重新激活已使用的启动位置。
+    fn take_resume(&mut self) -> f64 {
+        let Some(sync) = self.sync_token.as_mut() else {
+            return 0.0;
+        };
+        let Some(resume) = sync.resume.take() else {
+            return 0.0;
+        };
+        if self.consumed_resume_client.as_ref() == Some(&sync.client_id) {
+            return 0.0;
+        }
+        self.consumed_resume_client = Some(sync.client_id.clone());
+        if self.is_current_track(&resume.track_id)
+            && resume.seconds.is_finite()
+            && resume.seconds > 0.0
+        {
+            resume.seconds
+        } else {
+            0.0
+        }
+    }
+
     fn select_track(&mut self, index: usize) {
+        self.take_resume();
         let id = self.tracks[index].id.clone();
         let recent_track_ids = with_recent_track(&self.recent_track_ids, &id);
         if self.current_index != index || self.recent_track_ids != recent_track_ids {
@@ -663,7 +699,40 @@ mod tests {
             client_id: "main".into(),
             revision: revision.into(),
             sequence,
+            resume: None,
         }
+    }
+
+    #[test]
+    fn system_resume_matches_once_and_is_cancelled_by_selection() {
+        let token = |sequence| QueueSyncToken {
+            resume: Some(QueueResume {
+                track_id: "a".into(),
+                seconds: 85.0,
+            }),
+            ..sync_token("v1", sequence)
+        };
+        let mut queue = PlaybackQueue::default();
+        queue
+            .sync_update(Some(tracks(&["a", "b"])), 0, vec![], false, false, token(1))
+            .unwrap();
+        assert_eq!(queue.take_resume(), 85.0);
+        queue
+            .sync_update(None, 0, vec![], false, false, token(2))
+            .unwrap();
+        assert_eq!(queue.take_resume(), 0.0);
+        let mut other = PlaybackQueue::default();
+        other
+            .sync_update(Some(tracks(&["a", "b"])), 1, vec![], false, false, token(1))
+            .unwrap();
+        assert_eq!(other.take_resume(), 0.0);
+        let mut changed = PlaybackQueue::default();
+        changed
+            .sync_update(Some(tracks(&["a", "b"])), 0, vec![], false, false, token(1))
+            .unwrap();
+        changed.select_track(1);
+        changed.select_track(0);
+        assert_eq!(changed.take_resume(), 0.0);
     }
 
     #[test]

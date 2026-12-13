@@ -16,22 +16,20 @@ async function applyOutputConfiguration(
   // 等待期间设备可能被用户改选。仅在一轮配置仍与最新选择一致时允许起播。
   while (isStillCurrent()) {
     const { devices, driverKind } = get();
-    let { currentDeviceId } = get();
+    let currentDeviceId = get().currentDeviceId || get().preferredDeviceId;
     const configurationUnchanged = () =>
-      get().driverKind === driverKind && get().currentDeviceId === currentDeviceId;
+      get().driverKind === driverKind && (get().currentDeviceId || get().preferredDeviceId) === currentDeviceId;
     await sendCommandAsync("set_output_driver", { driver: driverKind });
     if (!isStillCurrent()) return false;
     if (!configurationUnchanged()) continue;
     const selectedDevice =
       devices.length > 0 && currentDeviceId ? findDeviceByCurrentId(devices, currentDeviceId) : undefined;
     if (selectedDevice) {
-      if (selectedDevice.id !== currentDeviceId) {
-        currentDeviceId = selectedDevice.id;
-        set({ currentDeviceId });
-      }
-      await sendCommandAsync("select_output_device", { deviceId: currentDeviceId });
+      await sendCommandAsync("select_output_device", { deviceId: selectedDevice.id });
       if (!isStillCurrent()) return false;
       if (!configurationUnchanged()) continue;
+      currentDeviceId = selectedDevice.id;
+      set({ currentDeviceId, preferredDeviceId: currentDeviceId });
     }
     // 音量在下发前读取，不能恢复配置开始时的旧静音状态。
     const { volume, isMuted } = get();
@@ -201,24 +199,23 @@ export function createOutputActions(
         if (!Array.isArray(devices)) return;
         const normalized = devices.map(normalizeDevice);
         set({ devices: normalized });
-        if (!options?.restoreSelection || !isCurrent() || normalized.length === 0) return;
-        const currentDeviceId = get().currentDeviceId;
+        if (!options?.restoreSelection || !isCurrent()) return;
+        if (normalized.length === 0) throw new Error("没有可用的输出设备");
+        const currentDeviceId = get().preferredDeviceId || get().currentDeviceId;
         const currentDevice = findDeviceByCurrentId(normalized, currentDeviceId);
         const selectedDeviceId =
           currentDevice?.id ??
           normalized.find((device) => device.isDefault)?.id ??
           normalized[0]!.id;
-        set({ currentDeviceId: selectedDeviceId });
         const driver = get().driverKind;
         await sendCommandAsync("set_output_driver", { driver });
-        if (
-          !isCurrent() ||
-          get().currentDeviceId !== selectedDeviceId || get().driverKind !== driver
-        ) return;
+        if (!isCurrent() || get().driverKind !== driver) return;
         await sendCommandAsync("select_output_device", { deviceId: selectedDeviceId });
+        if (isCurrent()) set({ currentDeviceId: selectedDeviceId, preferredDeviceId: selectedDeviceId });
       })
       .catch((err) => {
-
+        if (!isCurrent()) return;
+        if (options?.restoreSelection) throw err;
         console.warn("Tauri command failed: list_devices", err);
       });
   },
@@ -235,8 +232,12 @@ export function createOutputActions(
     set({ currentDeviceId: id, deviceMenuOpen: false });
     // 后续请求等待前项确认；旧请求成功也会推进回滚基线，但不覆盖最新界面意图。
     enqueueDevice(currentDeviceId, id,
-      () => sendCommandAsync("select_output_device", { deviceId: id }),
+      async () => {
+        if (!currentDeviceId) await sendCommandAsync("set_output_driver", { driver: get().driverKind });
+        await sendCommandAsync("select_output_device", { deviceId: id });
+      },
       () => {
+        set({ preferredDeviceId: id });
         if (revision === deviceRevision && get().currentDeviceId === id) {
           get().showNotification(`输出设备已切换到: ${device?.name ?? id}`);
         }
@@ -392,6 +393,7 @@ export function createOutputActions(
         rememberPlayback: false,
         persistedCurrentTrackId: null,
         persistedCurrentTime: 0,
+        systemResume: null,
       });
     } else {
       set({ rememberPlayback: true });
@@ -402,4 +404,3 @@ export function createOutputActions(
   },
   };
 }
-

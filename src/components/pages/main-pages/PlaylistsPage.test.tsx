@@ -43,6 +43,17 @@ it("PERF-02：大歌单详情只渲染可见区附近的行", () => {
   expect(screen.getAllByRole("button", { name: /^播放 曲目/ }).length).toBeLessThan(60);
 });
 
+it("单击标题只选中，播放按钮强制起播并使用歌单队列", () => {
+  const load = vi.spyOn(usePlayerStore.getState(), "loadTrack").mockImplementation(() => {});
+  render(<PlaylistsPage />);
+  fireEvent.click(screen.getByText("大歌单"));
+  fireEvent.click(screen.getByRole("button", { name: "选择 曲目 1" }));
+  const scope = expect.objectContaining({ trackIds: playlist.map((item) => item.id) });
+  expect(load).toHaveBeenCalledWith(1, { scope });
+  fireEvent.click(screen.getByRole("button", { name: "播放 曲目 1" }));
+  expect(load).toHaveBeenCalledWith(1, { scope, forcePlay: true });
+});
+
 it("BUG-07：打开的歌单被删除后回到列表，且不在渲染期间更新父组件", () => {
   const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
   render(<PlaylistsPage />);

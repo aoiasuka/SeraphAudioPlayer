@@ -10,6 +10,8 @@ import { useAnalysisSettingsStore } from "@/store/analysisSettings";
 import { useHydratePlayerStore } from "@/hooks/useHydratePlayerStore";
 import { applyPendingConfigImport, parseConfigImport, stashPendingImport } from "@/lib/configTransfer";
 import { bumpPlayEpoch } from "@/store/player/playEpoch";
+import { buildTrackGroupMenuEntries, buildTrackMenuEntries } from "@/lib/trackMenu";
+import { syncPlaybackQueue } from "./queueSync";
 import { runWhenIdle } from "@/lib/startup";
 import type { DeleteTracksResult, Track } from "@/types/track";
 
@@ -280,4 +282,135 @@ it("BUG-06：静音同步不等待空闲曲库加载", async () => {
   await flush();
   expect(invokeMock).toHaveBeenCalledWith("set_volume", { volume: 0 });
   expect(invokeMock.mock.calls.some(([command]) => command === "get_playlist")).toBe(false);
+});
+
+describe("0.7.0 启动与播放路径", () => {
+  const key = "seraph-player-state";
+  const get = usePlayerStore.getState;
+
+  it("后端迁移期间队列回执和卸载不覆盖旧档，随后合并界面操作", async () => {
+    const read = deferred<null>();
+    const save = deferred<undefined>();
+    const original = JSON.stringify({ version: 2, state: { volume: 0.1, liked: { a: true } } });
+    localStorage.setItem(key, original);
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "load_personal_data") return read.promise;
+      if (command === "save_personal_data") return save.promise;
+      if (command === "sync_playback_queue") return { currentTrackId: null, nextTrackId: null, shuffleMode: false };
+    });
+    const hydration = usePlayerStore.persist.rehydrate();
+    await syncPlaybackQueue(get, usePlayerStore.setState);
+    get().toggleLike("b");
+    usePlayerStore.setState({ loopMode: true });
+    vi.advanceTimersByTime(400);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(localStorage.getItem(key)).toBe(original);
+    read.resolve(null);
+    await flush();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(localStorage.getItem(key)).toBe(original);
+    save.resolve(undefined);
+    await hydration;
+    await flush();
+    expect(get()).toMatchObject({ liked: { a: true, b: true }, volume: 0.1, loopMode: true });
+    expect(invokeMock).toHaveBeenLastCalledWith("save_personal_data", {
+      data: expect.objectContaining({ liked: { a: true, b: true } }),
+    });
+    vi.advanceTimersByTime(301);
+    expect(JSON.parse(localStorage.getItem(key)!).state).toMatchObject({ liked: {}, volume: 0.1, loopMode: true });
+  });
+
+  it("连续播放一分钟每个五秒档均落盘，不重复编码个人数据", async () => {
+    await usePlayerStore.persist.rehydrate();
+    usePlayerStore.setState({ playlist: [track("a")], isPlaying: true });
+    const encode = vi.spyOn(JSON, "stringify");
+    try {
+      for (let tick = 1; tick <= 242; tick++) {
+        usePlayerStore.setState({ currentTime: tick / 4 });
+        vi.advanceTimersByTime(250);
+        if (tick > 1 && tick % 20 === 1) {
+          expect(JSON.parse(localStorage.getItem(key)!).state.persistedCurrentTime).toBe((tick - 1) / 4);
+        }
+      }
+      expect(encode.mock.calls.some(([value]) => value?.liked !== undefined)).toBe(false);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it("切歌缓存失败时旧曲仍可暂停，位置和列表保持不变", async () => {
+    const b = track("b", { cacheMissing: true, sourceId: "BV1234567890" });
+    usePlayerStore.setState({ playlist: [track("a"), b], isPlaying: true, currentTime: 23 });
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "import_bilibili_audio_with_options") throw new Error("offline");
+    });
+    get().loadTrack(1);
+    await flush();
+    expect(get()).toMatchObject({ currentTrackIndex: 0, isPlaying: true, currentTime: 23 });
+    get().togglePlayback();
+    expect(invokeMock).toHaveBeenCalledWith("pause", undefined);
+  });
+
+  it.each(["暂停", "改选", "完成"])("等待重缓存时%s，按最后操作决定起播", async (action) => {
+    const download = deferred<Track>();
+    const b = track("b", { cacheMissing: true, sourceId: "BV1234567890" });
+    usePlayerStore.setState({ playlist: [track("a"), b, track("c")], isPlaying: true });
+    invokeMock.mockImplementation(async (command) =>
+      command === "import_bilibili_audio_with_options" ? download.promise : undefined);
+    get().loadTrack(1);
+    expect(get().currentTrack()?.id).toBe("a");
+    if (action === "暂停") get().togglePlayback();
+    if (action === "改选") get().loadTrack(2);
+    download.resolve({ ...b, cacheMissing: false });
+    await flush();
+    const plays = invokeMock.mock.calls.filter(([command]) => command === "play");
+    expect(plays.map(([, args]) => args?.trackId)).toEqual(action === "暂停" ? [] : [action === "改选" ? "c" : "b"]);
+  });
+
+  it.each(["play", "play-all"])("暂停时菜单 %s 起播并保留所选范围", async (key) => {
+    const b = track("b"), c = track("c");
+    usePlayerStore.setState({ playlist: [track("a"), c, b], isPlaying: false });
+    const items = key === "play" ? buildTrackMenuEntries(b, {
+      scope: { key: "list", label: "歌单", trackIds: ["b", "c"] },
+    }) : buildTrackGroupMenuEntries([b, c], vi.fn());
+    const item = items.find((item) => item.key === key);
+    if (item?.type !== "separator") item?.onSelect?.();
+    await flush();
+    expect(invokeMock).toHaveBeenCalledWith("play", expect.objectContaining({ trackId: "b" }));
+    expect(get().playScope?.trackIds).toEqual(["b", "c"]);
+  });
+
+  it("恢复位置只使用一次，系统入口收到同一位置，刷新不会把位置套给新曲", async () => {
+    usePlayerStore.setState({ persistedCurrentTrackId: "a", persistedCurrentTime: 85 });
+    invokeMock.mockImplementation(async (command) => command === "get_playlist" ? [track("a"), track("b")] : undefined);
+    await get().loadBackendLibrary();
+    expect(get().currentTime).toBe(85);
+    await syncPlaybackQueue(get, usePlayerStore.setState);
+    expect(invokeMock).toHaveBeenCalledWith("sync_playback_queue", expect.objectContaining({
+      sync: expect.objectContaining({ resume: { trackId: "a", seconds: 85 } }),
+    }));
+    get().seek(0);
+    await get().loadBackendLibrary();
+    expect(get().currentTime).toBe(0);
+    get().loadTrack(1);
+    await get().loadBackendLibrary();
+    expect(get()).toMatchObject({ currentTrackIndex: 1, currentTime: 0, systemResume: null });
+  });
+
+  it("启动设备选择失败可见，并允许重试同一设备", async () => {
+    localStorage.setItem(key, JSON.stringify({ version: 3, state: { currentDeviceId: "headphones" } }));
+    let requests = 0;
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "list_devices") return [{ id: "headphones", name: "耳机" }];
+      if (command === "select_output_device" && ++requests === 1) throw new Error("unavailable");
+    });
+    renderHook(() => useHydratePlayerStore());
+    await flush();
+    expect(get().notification?.text).toContain("输出设备");
+    expect(get()).toMatchObject({ currentDeviceId: "", preferredDeviceId: "headphones" });
+    get().selectDevice("headphones");
+    await flush();
+    expect(requests).toBe(2);
+    expect(get().currentDeviceId).toBe("headphones");
+  });
 });

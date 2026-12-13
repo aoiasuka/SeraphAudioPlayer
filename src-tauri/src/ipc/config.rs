@@ -9,16 +9,39 @@ use super::path_guard::{validate_export_path, validate_import_path};
 
 /// 配置文件大小上限：全部 store 序列化通常 <100KB，2MB 足够宽裕，
 /// 同时挡住误选巨型文件。
-const MAX_CONFIG_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CONFIG_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PERSONAL_BACKUP_BYTES: usize = 32 * 1024 * 1024;
 
-#[tauri::command]
-pub async fn export_app_config(path: String, content: String) -> IpcResult<()> {
-    tauri::async_runtime::spawn_blocking(move || export_app_config_inner(&path, &content))
-        .await
-        .map_err(|err| IpcError::from(format!("export config task panicked: {err}")))?
+fn check_size(size: usize, personal: bool) -> IpcResult<()> {
+    let (label, limit) = if personal {
+        ("个人数据", MAX_PERSONAL_BACKUP_BYTES)
+    } else {
+        ("配置", MAX_CONFIG_FILE_BYTES)
+    };
+    if size > limit {
+        return Err(IpcError::invalid_input(format!(
+            "{label}文件过大，上限 {} MiB",
+            limit / 1024 / 1024
+        )));
+    }
+    Ok(())
 }
 
-fn export_app_config_inner(path: &str, content: &str) -> IpcResult<()> {
+#[tauri::command]
+pub async fn export_app_config(
+    path: String,
+    content: String,
+    personal_data: Option<bool>,
+) -> IpcResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        export_app_config_inner(&path, &content, personal_data.unwrap_or(false))
+    })
+    .await
+    .map_err(|err| IpcError::from(format!("export config task panicked: {err}")))?
+}
+
+fn export_app_config_inner(path: &str, content: &str, personal: bool) -> IpcResult<()> {
+    check_size(content.len(), personal)?;
     if content.is_empty() {
         return Err(IpcError::invalid_input("没有可导出的配置内容"));
     }
@@ -31,27 +54,31 @@ fn export_app_config_inner(path: &str, content: &str) -> IpcResult<()> {
 }
 
 #[tauri::command]
-pub async fn import_app_config(path: String) -> IpcResult<String> {
-    tauri::async_runtime::spawn_blocking(move || import_app_config_inner(&path))
-        .await
-        .map_err(|err| IpcError::from(format!("import config task panicked: {err}")))?
+pub async fn import_app_config(path: String, personal_data: Option<bool>) -> IpcResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        import_app_config_inner(&path, personal_data.unwrap_or(false))
+    })
+    .await
+    .map_err(|err| IpcError::from(format!("import config task panicked: {err}")))?
 }
 
-fn import_app_config_inner(path: &str) -> IpcResult<String> {
-    // F-02：只接受 .json 且必须是已存在的普通文件——
-    // 原先任意 ≤2MB 文件都能被读出来回传给渲染进程。
+fn import_app_config_inner(path: &str, personal: bool) -> IpcResult<String> {
+    use std::io::Read;
     let path = validate_import_path(path, &["json"])?;
-    let metadata = std::fs::metadata(&path)
-        .map_err(|_| IpcError::not_found(format!("配置文件不存在: {}", path.display())))?;
-    if metadata.len() > MAX_CONFIG_FILE_BYTES {
-        return Err(IpcError::invalid_input(format!(
-            "配置文件过大（{} KB），上限 2 MB",
-            metadata.len() / 1024
-        )));
-    }
-    let bytes = std::fs::read(&path)
-        .map_err(|err| IpcError::new(IpcErrorCode::Io, format!("读取配置失败: {err}")))?;
-    let text = String::from_utf8_lossy(&bytes);
+    let limit = if personal {
+        MAX_PERSONAL_BACKUP_BYTES
+    } else {
+        MAX_CONFIG_FILE_BYTES
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .map_err(|_| IpcError::not_found(format!("文件不存在: {}", path.display())))?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| IpcError::new(IpcErrorCode::Io, format!("读取文件失败: {err}")))?;
+    check_size(bytes.len(), personal)?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| IpcError::invalid_input("文件不是有效的 UTF-8"))?;
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
@@ -67,7 +94,7 @@ mod tests {
     #[test]
     fn export_appends_json_extension_and_writes_content() {
         let base = temp_path("export-base");
-        export_app_config_inner(&base.to_string_lossy(), "{\"version\":1}").unwrap();
+        export_app_config_inner(&base.to_string_lossy(), "{\"version\":1}", false).unwrap();
         let target = base.with_extension("json");
         assert_eq!(fs::read_to_string(&target).unwrap(), "{\"version\":1}");
         let _ = fs::remove_file(target);
@@ -75,28 +102,41 @@ mod tests {
 
     #[test]
     fn export_rejects_empty_path_or_content() {
-        assert!(export_app_config_inner("", "x").is_err());
-        assert!(export_app_config_inner("out.json", "").is_err());
+        assert!(export_app_config_inner("", "x", false).is_err());
+        assert!(export_app_config_inner("out.json", "", false).is_err());
     }
 
     #[test]
     fn import_round_trips_utf8_and_strips_bom() {
         let file = temp_path("import.json");
         fs::write(&file, "\u{feff}{\"stores\":{}}").unwrap();
-        let text = import_app_config_inner(&file.to_string_lossy()).unwrap();
+        let text = import_app_config_inner(&file.to_string_lossy(), false).unwrap();
         assert_eq!(text, "{\"stores\":{}}");
+        let _ = fs::remove_file(file);
+    }
+
+    #[test]
+    fn personal_backup_uses_separate_byte_limit() {
+        let file = temp_path("personal.json");
+        let text = "歌".repeat(750_000);
+        let path = file.to_string_lossy();
+        assert!(export_app_config_inner(&path, &text, false).is_err());
+        export_app_config_inner(&path, &text, true).unwrap();
+        assert!(import_app_config_inner(&path, false).is_err());
+        assert_eq!(import_app_config_inner(&path, true).unwrap(), text);
+        assert!(check_size(MAX_PERSONAL_BACKUP_BYTES + 1, true).is_err());
         let _ = fs::remove_file(file);
     }
 
     #[test]
     fn import_rejects_missing_or_empty_path() {
         assert_eq!(
-            import_app_config_inner("").unwrap_err().code,
+            import_app_config_inner("", false).unwrap_err().code,
             IpcErrorCode::InvalidInput
         );
         let missing = temp_path("missing.json");
         assert_eq!(
-            import_app_config_inner(&missing.to_string_lossy())
+            import_app_config_inner(&missing.to_string_lossy(), false)
                 .unwrap_err()
                 .code,
             IpcErrorCode::NotFound

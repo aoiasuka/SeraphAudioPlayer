@@ -64,6 +64,17 @@ describe("设置页 · 系统集成（UI-05）", () => {
     }
   });
 
+  it("导出设置直接读取当前音量，不等延迟写入", async () => {
+    localStorage.setItem("seraph-player-state", JSON.stringify({ state: { volume: 0.5 }, version: 3 }));
+    usePlayerStore.setState({ volume: 0.25 });
+    bridge.save.mockResolvedValue("settings.json");
+    render(<SystemSettingsTab />);
+    fireEvent.click(screen.getByRole("button", { name: /导出应用配置|导出配置/ }));
+    await waitFor(() => expect(bridge.invoke).toHaveBeenCalled());
+    const content = bridge.invoke.mock.calls[0]![1]!.content as string;
+    expect(JSON.parse(content).stores["seraph-player-state"].state.volume).toBe(0.25);
+  });
+
   it("没有收藏和歌单时导出只提示，不弹保存框", async () => {
     render(<SystemSettingsTab />);
     fireEvent.click(screen.getByRole("button", { name: "导出收藏与歌单…" }));
@@ -89,6 +100,7 @@ describe("设置页 · 系统集成（UI-05）", () => {
       expect(bridge.invoke).toHaveBeenCalledWith("export_app_config", {
         path: "D:\\backup\\personal.json",
         content: expect.stringContaining("track-1"),
+        personalData: true,
       })
     );
     await waitFor(() =>
