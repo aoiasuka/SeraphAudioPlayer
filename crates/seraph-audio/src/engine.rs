@@ -72,6 +72,7 @@ const ENGINE_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct PlaybackController {
     tx: Sender<PlaybackRequest>,
+    session_id: Arc<AtomicU64>,
     /// 频谱可视化 tap（渲染线程写、IPC 层读），跨引擎线程共享
     spectrum: Arc<SpectrumTap>,
     /// DSP 链配置（EQ + crossfeed），跨曲目常驻，解码线程按版本号热更新
@@ -117,6 +118,7 @@ struct PlaybackRequest {
 }
 
 enum PlaybackCommand {
+    StartNew(PathBuf, String, Box<dyn Fn() -> bool + Send>),
     PlayFile {
         path: PathBuf,
         track_id: String,
@@ -145,15 +147,19 @@ impl PlaybackController {
         let dsp = Arc::new(DspControl::new());
         let engine_spectrum = spectrum.clone();
         let engine_dsp = dsp.clone();
+        let session_id = Arc::new(AtomicU64::new(0));
+        let engine_id = session_id.clone();
         let spawned = thread::Builder::new()
             .name("seraph-engine".into())
             .spawn(move || {
                 let new_engine = || {
-                    PlaybackEngine::with_spectrum_tap(
+                    let mut engine = PlaybackEngine::with_spectrum_tap(
                         event_bus.clone(),
                         engine_spectrum.clone(),
                         engine_dsp.clone(),
-                    )
+                    );
+                    engine.session_id = engine_id.clone();
+                    engine
                 };
                 let mut engine = new_engine();
                 while let Ok(request) = rx.recv() {
@@ -197,7 +203,31 @@ impl PlaybackController {
             tracing::error!("failed to spawn audio engine thread: {err}");
         }
 
-        Self { tx, spectrum, dsp }
+        Self {
+            tx,
+            spectrum,
+            dsp,
+            session_id,
+        }
+    }
+
+    /// 解码会话的代次。暂停、恢复、跳转不换代，重新打开同一文件也要换代。
+    pub fn session_id(&self) -> u64 {
+        self.session_id.load(Ordering::Acquire)
+    }
+
+    /// 排队切歌总是新会话。在慢速打开期间仍允许上层撤销，避免到期后出声。
+    pub fn start_new(
+        &self,
+        path: PathBuf,
+        track_id: String,
+        cancelled: impl Fn() -> bool + Send + 'static,
+    ) -> Result<()> {
+        self.send(PlaybackCommand::StartNew(
+            path,
+            track_id,
+            Box::new(cancelled),
+        ))
     }
 
     /// 频谱可视化 tap：上层（Tauri IPC）定期 drain 后喂给 FFT。
@@ -299,6 +329,9 @@ impl PlaybackController {
 /// 这时再发「已停止」，事件桥把状态置为 Stopped、界面显示暂停态、曲终也不再自动切下一首，
 /// 而声音其实还在。
 fn publish_command_failure(event_bus: &EventBus, engine: &PlaybackEngine, err: &BackendError) {
+    if matches!(err, BackendError::TransitionCancelled) {
+        return;
+    }
     event_bus.publish(PlayerEvent::Error {
         message: err.to_string(),
     });
@@ -309,12 +342,15 @@ fn publish_command_failure(event_bus: &EventBus, engine: &PlaybackEngine, err: &
 
 fn dispatch_command(engine: &mut PlaybackEngine, command: PlaybackCommand) -> Result<()> {
     match command {
+        PlaybackCommand::StartNew(path, track_id, cancelled) => {
+            engine.play_file_with_fallback(path, track_id, Some(0.0), 0.0, Some(&cancelled))
+        }
         PlaybackCommand::PlayFile {
             path,
             track_id,
             start_seconds,
             fallback_seconds,
-        } => engine.play_file_with_fallback(path, track_id, start_seconds, fallback_seconds),
+        } => engine.play_file_with_fallback(path, track_id, start_seconds, fallback_seconds, None),
         PlaybackCommand::Resume => engine.resume(),
         PlaybackCommand::Pause => engine.pause(),
         PlaybackCommand::Stop => engine.stop(),
@@ -345,6 +381,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 pub struct PlaybackEngine {
+    session_id: Arc<AtomicU64>,
     event_bus: EventBus,
     session: Option<PlaybackSession>,
     volume: f32,
@@ -439,6 +476,7 @@ struct QueuedSample {
 }
 
 struct DecodeWorkerInput {
+    session_id: u64,
     decoder: Box<dyn Decoder>,
     path: PathBuf,
     track_id: String,
@@ -484,6 +522,7 @@ impl PlaybackEngine {
     ) -> Self {
         Self {
             event_bus,
+            session_id: Arc::new(AtomicU64::new(0)),
             session: None,
             // 前端恢复设置之前保持静音，系统媒体键也不能绕过启动音量同步。
             volume: 0.0,
@@ -508,7 +547,7 @@ impl PlaybackEngine {
         track_id: String,
         start_seconds: Option<f64>,
     ) -> Result<()> {
-        self.play_file_with_fallback(path, track_id, start_seconds, 0.0)
+        self.play_file_with_fallback(path, track_id, start_seconds, 0.0, None)
     }
 
     fn play_file_with_fallback(
@@ -517,6 +556,7 @@ impl PlaybackEngine {
         track_id: String,
         start_seconds: Option<f64>,
         fallback_seconds: f64,
+        transition_cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<()> {
         // F-19-1：ASIO 未实现，检查放在最前——避免先 stop 掉当前曲目再报 NotImplemented。
         if self.driver == OutputDriver::Asio {
@@ -526,15 +566,16 @@ impl PlaybackEngine {
         // 同一首歌「无缝」复用 session 的优化路径：
         // 仅当 worker 仍存活、track 未结束时才走 resume；否则一律重建 session，
         // 避免 H-3 描述的「UI 显示在播但 worker 已退出」假象。
-        let can_resume = self.session.as_ref().is_some_and(|session| {
-            session.path == path
-                && session.track_id == track_id
-                && !session.shared.stopped.load(Ordering::Acquire)
-                && session
-                    .decode_worker
-                    .as_ref()
-                    .is_some_and(|worker| !worker.is_finished())
-        });
+        let can_resume = transition_cancelled.is_none()
+            && self.session.as_ref().is_some_and(|session| {
+                session.path == path
+                    && session.track_id == track_id
+                    && !session.shared.stopped.load(Ordering::Acquire)
+                    && session
+                        .decode_worker
+                        .as_ref()
+                        .is_some_and(|worker| !worker.is_finished())
+            });
         if can_resume {
             // F-16：None = 续播，不动位置；Some(s) = 指定位置（含 0.0 从头播）。
             // F-2：请求位置与内部精确位置足够接近时跳过 seek，
@@ -589,6 +630,9 @@ impl PlaybackEngine {
                 "decoder panicked while probing file".into(),
             ))
         });
+        if transition_cancelled.is_some_and(|cancel| cancel()) {
+            return Err(BackendError::TransitionCancelled);
+        }
         let (decoder, info) = opened?;
         let duration_seconds = info.duration_seconds;
         // F-3：起播位置钳制到 [0, duration-0.1]，避免 seek 到曲尾之后导致解码失败/瞬间跳曲。
@@ -619,7 +663,16 @@ impl PlaybackEngine {
             output_channels,
         } = opened;
 
+        // 流已建立但生产端尚未写入任何样本，这是提交前最后的取消点。
+        if transition_cancelled.is_some_and(|cancel| cancel()) {
+            shared.stopped.store(true, Ordering::Release);
+            if let Some(render) = render_worker {
+                join_worker_bounded(render, "render");
+            }
+            return Err(BackendError::TransitionCancelled);
+        }
         let worker = match spawn_decode_worker(DecodeWorkerInput {
+            session_id: self.session_id.fetch_add(1, Ordering::AcqRel) + 1,
             decoder,
             path: path.clone(),
             track_id: track_id.clone(),
@@ -932,6 +985,7 @@ impl PlaybackEngine {
 
     /// 仅当本次调用停止了活动会话时返回 true，避免在设备丢失或曲终后重新起播。
     fn stop_session(&mut self) -> bool {
+        self.session_id.fetch_add(1, Ordering::AcqRel);
         let Some(mut session) = self.session.take() else {
             return false;
         };
@@ -1146,6 +1200,7 @@ fn spawn_decode_worker(input: DecodeWorkerInput) -> Result<JoinHandle<()>> {
         .name("seraph-decode".into())
         .spawn(move || {
             let DecodeWorkerInput {
+                session_id,
                 decoder,
                 path,
                 track_id,
@@ -1200,6 +1255,7 @@ fn spawn_decode_worker(input: DecodeWorkerInput) -> Result<JoinHandle<()>> {
                     output_stats: Some(shared.output_stats()),
                 });
                 event_bus.publish(PlayerEvent::PlaybackEnded {
+                    session_id,
                     track_id: track_id.clone(),
                 });
                 debug!("finished playback: {track_id}");

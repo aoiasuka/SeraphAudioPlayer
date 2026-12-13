@@ -8,6 +8,8 @@ import {
   Image,
   Info,
   ListPlus,
+  ListEnd,
+  ListStart,
   ListX,
   Pause,
   Play,
@@ -16,6 +18,7 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
+import { editTemporary } from "@/store/player/plan";
 import { copyText } from "@/lib/clipboard";
 import { revealTrackFile } from "@/lib/system";
 import {
@@ -83,7 +86,15 @@ export function buildAddToPlaylistEntry(trackIds: string[]): ContextMenuAction {
   };
 }
 
+export function temporaryEntries(tracks: Track[]): ContextMenuAction[] {
+  return [
+    { key: "play-next", label: "下一首播放", icon: ListStart, onSelect: () => void editTemporary({ action: "prepend", tracks }) },
+    { key: "enqueue", label: "加入临时队列", icon: ListEnd, onSelect: () => void editTemporary({ action: "append", tracks }) },
+  ];
+}
+
 export interface TrackMenuOptions {
+  selected?: Track[];
   /** 歌单详情页上下文：追加上移/下移/移出本歌单 */
   inPlaylist?: { playlistId: string; position: number; total: number };
   /** 菜单所在列表的播放范围；「播放」以它作为队列（PLAY6-01） */
@@ -101,6 +112,7 @@ export function buildTrackMenuEntries(
   const isCurrent = state.currentTrack()?.id === track.id;
   const playing = isCurrent && state.isPlaying;
 
+  if (options.selected?.length) return [...temporaryEntries(options.selected), buildAddToPlaylistEntry(options.selected.map((t) => t.id))];
   const entries: ContextMenuEntry[] = [
     {
       key: "play",
@@ -126,6 +138,7 @@ export function buildTrackMenuEntries(
         if (liveIndex >= 0) live.loadTrack(liveIndex, { forcePlay: true, scope: options.scope });
       },
     },
+    ...temporaryEntries([track]),
     {
       key: "like",
       label: state.liked[track.id] ? "取消收藏" : "收藏",
@@ -231,6 +244,7 @@ export function buildCurrentTrackMenuEntries(track: Track): ContextMenuEntry[] {
   const menu = useContextMenuStore.getState();
 
   return [
+    ...temporaryEntries([track]),
     {
       key: "like",
       label: state.liked[track.id] ? "取消收藏" : "收藏",
@@ -344,6 +358,7 @@ export function buildTrackGroupMenuEntries(
         }
       },
     },
+    ...temporaryEntries(tracks),
     buildAddToPlaylistEntry(tracks.map((track) => track.id)),
   ];
 }

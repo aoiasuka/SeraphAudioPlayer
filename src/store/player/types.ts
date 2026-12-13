@@ -213,7 +213,14 @@ export interface PlayScope {
   trackIds: string[];
 }
 
+export type QueueTrack = Pick<Track, "id" | "path" | "title" | "artist" | "album" | "cover" | "duration">;
+
 export interface PlaybackQueuePreview {
+  version?: number;
+  temporary?: { entryId: number; track: QueueTrack }[];
+  activeTemporaryId?: string | null;
+  sleep?: { remainingMs: number | null; title: string | null } | null;
+  receivedAt?: number;
   currentTrackId: string | null;
   nextTrackId: string | null;
   shuffleMode: boolean;
@@ -225,6 +232,7 @@ export interface PlayerStore {
   lyricsCache: ReadonlyMap<Track, Track>;
   /** 后端保留的下一首，仅用于运行时预览，不持久化。 */
   playbackQueuePreview: PlaybackQueuePreview | null;
+  manualSelection: number;
   /** 当前播放范围；null = 整个曲库。下一首、随机、媒体键、自动续播都只在范围内选曲。 */
   playScope: PlayScope | null;
   currentTrackIndex: number;

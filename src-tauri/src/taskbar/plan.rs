@@ -339,6 +339,7 @@ mod tests {
             started(),
             progress(99.0, 100.0),
             PlayerEvent::PlaybackEnded {
+                session_id: 1,
                 track_id: "t1".into(),
             },
         ]);

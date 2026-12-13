@@ -265,10 +265,19 @@ fn handle_media_event(app: &AppHandle, event: MediaControlEvent) {
 
 fn run_media_event(app: &AppHandle, event: MediaControlEvent) {
     let state = app.state::<AppState>();
-    let result: Result<(), String> = match event {
-        MediaControlEvent::Play => smtc_play(&state),
-        MediaControlEvent::Pause => smtc_pause(&state),
-        MediaControlEvent::Toggle => toggle_playback(&state),
+    if let Err(err) = dispatch_media_event(&state, event) {
+        warn!("SMTC media key action failed: {err}");
+    }
+}
+
+pub(crate) fn dispatch_media_event(
+    state: &AppState,
+    event: MediaControlEvent,
+) -> Result<(), String> {
+    match event {
+        MediaControlEvent::Play => smtc_play(state),
+        MediaControlEvent::Pause => smtc_pause(state),
+        MediaControlEvent::Toggle => toggle_playback(state),
         MediaControlEvent::Next => state.advance_track(TrackAdvance::Next),
         MediaControlEvent::Previous => state.advance_track(TrackAdvance::Previous),
         MediaControlEvent::Stop => state.stop_playback(),
@@ -279,10 +288,6 @@ fn run_media_event(app: &AppHandle, event: MediaControlEvent) {
                 .map_err(|err| err.to_string())
         }),
         _ => Ok(()),
-    };
-
-    if let Err(err) = result {
-        warn!("SMTC media key action failed: {err}");
     }
 }
 

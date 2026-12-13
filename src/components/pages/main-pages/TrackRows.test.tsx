@@ -4,6 +4,7 @@ import { lyricDocument } from "@/lib/lyrics/document";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as plan from "@/store/player/plan";
 import { TrackRows } from "./TrackRows";
 import { isSeparator, useContextMenuStore } from "@/store/contextMenu";
 import { usePlayerStore } from "@/store/player";
@@ -213,6 +214,20 @@ describe("TrackRows", () => {
       .entries.filter((entry) => !isSeparator(entry))
       .map((entry) => (isSeparator(entry) ? "" : entry.label));
     expect(localLabels).not.toContain("重新加载…");
+  });
+
+  it("两种临时点歌操作都保持显示顺序，忽略勾选先后", async () => {
+    const edit = vi.spyOn(plan, "editTemporary").mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<TrackRows tracks={TRACKS} empty="空" />);
+    await user.click(screen.getByRole("button", { name: "多选曲目" }));
+    await user.click(screen.getByRole("checkbox", { name: "选择 Answer" }));
+    await user.click(screen.getByRole("checkbox", { name: "选择 夜曲" }));
+    await user.click(screen.getByText("下一首播放"));
+    await user.click(screen.getByText("加入临时队列"));
+    expect(edit.mock.calls).toEqual(["prepend", "append"].map((action) =>
+      [{ action, tracks: [TRACKS[0], TRACKS[2]] }]));
+    edit.mockRestore();
   });
 
   it("多选和双击选择不会播放，只对勾选曲目发起确认", async () => {

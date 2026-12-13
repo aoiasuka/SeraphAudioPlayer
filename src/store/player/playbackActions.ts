@@ -121,7 +121,14 @@ export function createPlaybackActions(
   playNextPreview: () => {
     const next = get().nextTrackPreview();
     if (!next) return;
-    if (isTauriRuntime() && get().isPlaying && !next.cacheMissing) {
+    if (isTauriRuntime() && !get().isPlaying && get().playbackQueuePreview?.version !== undefined) {
+      const epoch = bumpPlayEpoch();
+      void syncPlaybackQueue(get, set).then(() => {
+        if (epoch === currentPlayEpoch()) return sendCommandAsync("next_track", { force: true });
+      }).catch((err) => reportPlaybackCommandError(get, "Failed to play preview", err));
+      return;
+    }
+    if (isTauriRuntime() && (get().playbackQueuePreview?.version !== undefined || !next.cacheMissing) && get().isPlaying) {
       get().nextTrack();
       return;
     }
@@ -240,6 +247,7 @@ export function createPlaybackActions(
       seekGuard.until = 0;
       resetNextIndexCache();
       set({
+        manualSelection: get().manualSelection + 1,
         playScope, currentTrackIndex, currentTime: 0,
         persistedCurrentTime: 0, systemResume: null,
         recentTrackIds: withRecentTrack(get().recentTrackIds, track.id),

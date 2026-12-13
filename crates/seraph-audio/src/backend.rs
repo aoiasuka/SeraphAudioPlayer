@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, Error)]
 pub enum BackendError {
+    #[error("待切换的播放已取消")]
+    TransitionCancelled,
     #[error("backend not implemented yet")]
     NotImplemented,
     #[error("audio device not found")]

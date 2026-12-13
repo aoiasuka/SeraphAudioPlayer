@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import { Heart, ListMusic, Pause, Play, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
+import { SleepTimer } from "@/components/player/SleepTimer";
 import { PrecisionProgress } from "@/components/player/PrecisionProgress";
 import { usePlayerStore } from "@/store/player";
 import type { Track } from "@/types/track";
@@ -39,6 +40,7 @@ function TrackActions({ track, queueOpen, queueTriggerRef, onOpenQueue }: Transp
       <button className="immersive-icon" aria-label="收藏当前曲目" aria-pressed={liked} title={liked ? "取消收藏" : "收藏"} onClick={() => toggleLike(track.id)}><Heart size={17} strokeWidth={1.4} fill={liked ? "currentColor" : "none"} /></button>
       <button className="immersive-icon" aria-label={volume === 0 ? "取消静音" : "静音"} title={volume === 0 ? "取消静音" : "静音"} onClick={toggleMute}>{volume === 0 ? <VolumeX size={16} strokeWidth={1.4} /> : <Volume2 size={16} strokeWidth={1.4} />}</button>
       <input className="immersive-volume" type="range" min={0} max={1} step={0.01} value={volume} aria-label="音量" aria-valuetext={`${Math.round(volume * 100)}%`} style={{ background: `linear-gradient(to right, var(--ink) ${volume * 100}%, var(--line) ${volume * 100}%)` }} onChange={(event) => setVolume(Number(event.currentTarget.value))} />
+      <SleepTimer />
       <button ref={queueTriggerRef} className="immersive-icon" aria-label="打开播放队列" aria-expanded={queueOpen} aria-haspopup="dialog" title="播放队列" onClick={onOpenQueue}><ListMusic size={18} strokeWidth={1.3} /></button>
     </div>
   );

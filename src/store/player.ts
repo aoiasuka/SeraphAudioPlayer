@@ -182,6 +182,7 @@ export const usePlayerStore = create<PlayerStore>()(
         playlist: [],
         lyricsCache: new Map(),
         playbackQueuePreview: null,
+        manualSelection: 0,
         playScope: null,
         currentTrackIndex: 0,
         persistedCurrentTrackId: null,

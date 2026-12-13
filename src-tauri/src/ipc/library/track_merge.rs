@@ -46,7 +46,7 @@ impl ImportKeys {
         })
     }
 
-    fn fingerprint<'a>(&self, track: &'a ImportedTrack) -> Option<&'a str> {
+    pub(super) fn fingerprint<'a>(&self, track: &'a ImportedTrack) -> Option<&'a str> {
         let original = track.id.strip_prefix("local-")?;
         // 0.6.8 未落盘指纹。旧文件确实已消失时，允许用当时生成的 SHA-256 ID 找回改名文件。
         track.content_fingerprint.as_deref().or_else(|| {

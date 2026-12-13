@@ -1,7 +1,13 @@
+#[cfg(all(test, windows))]
+mod playback_smoke;
+mod sleep;
 use parking_lot::{Mutex, RwLock};
 use seraph_audio::PlaybackController;
 use seraph_core::{EventBus, PlayerEvent, PlayerState};
 use serde::{Deserialize, Serialize};
+use sleep::{Sleep, SleepView};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -23,6 +29,7 @@ pub struct AppState {
     // 手动播控与自动续播共用串行门闩；bool 记录用户允许继续播放的意图，
     // 不受迟到的界面事件改写。门闩覆盖状态检查、选曲、命令提交及回执。
     playback_control: Arc<Mutex<bool>>,
+    stopping: Arc<AtomicUsize>,
     pub audio: PlaybackController,
     pub visualizer: Arc<crate::visualizer_service::VisualizerService>,
 }
@@ -41,6 +48,7 @@ impl AppState {
             player_state: Arc::new(RwLock::new(PlayerState::Stopped)),
             playback_queue: Arc::new(RwLock::new(PlaybackQueue::default())),
             playback_control: Arc::new(Mutex::new(false)),
+            stopping: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -71,6 +79,12 @@ pub struct PlaybackQueueTrack {
 
 #[derive(Debug, Clone, Default)]
 struct PlaybackQueue {
+    // 插队播放期间不移动原游标、随机历史和 next_index。
+    pending: VecDeque<TemporaryEntry>,
+    active: Option<PlaybackQueueTrack>,
+    entry_sequence: u64,
+    preview_sequence: u64,
+    sleep: Option<Sleep>,
     tracks: Vec<PlaybackQueueTrack>,
     index_by_id: HashMap<String, usize>,
     sync_token: Option<QueueSyncToken>,
@@ -88,11 +102,33 @@ struct PlaybackQueue {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueSyncToken {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    selection: Option<u64>,
+    #[serde(default)]
+    extras: Vec<PlaybackQueueTrack>,
     pub client_id: String,
     pub revision: String,
     pub sequence: u64,
     #[serde(default)]
     resume: Option<QueueResume>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TemporaryEntry {
+    entry_id: u64,
+    track: PlaybackQueueTrack,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum QueueEdit {
+    Prepend { tracks: Vec<PlaybackQueueTrack> },
+    Append { tracks: Vec<PlaybackQueueTrack> },
+    Remove { id: u64 },
+    Clear,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -105,6 +141,10 @@ struct QueueResume {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackQueuePreview {
+    version: u64,
+    temporary: Vec<TemporaryEntry>,
+    active_temporary_id: Option<String>,
+    sleep: Option<SleepView>,
     pub current_track_id: Option<String>,
     pub next_track_id: Option<String>,
     pub shuffle_mode: bool,
@@ -114,12 +154,6 @@ pub struct PlaybackQueuePreview {
 pub enum TrackAdvance {
     Next,
     Previous,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum PlaybackStart {
-    PreserveState,
-    ForcePlaying,
 }
 
 impl AppState {
@@ -151,15 +185,22 @@ impl AppState {
         loop_mode: bool,
         sync: Option<QueueSyncToken>,
     ) -> Result<PlaybackQueuePreview, String> {
+        let _gate = self.playback_control.lock();
         if let Some(sync) = sync {
-            self.playback_queue.write().sync_update(
+            let mut queue = self.playback_queue.write();
+            let before = queue.sleep.is_some();
+            let preview = queue.sync_update(
                 tracks,
                 current_track_index,
                 recent_track_ids,
                 shuffle_mode,
                 loop_mode,
                 sync,
-            )
+            )?;
+            if before && queue.sleep.is_none() {
+                self.plan_changed(Some("已切换曲目，播完停止已取消"));
+            }
+            Ok(preview)
         } else {
             Ok(self.sync_playback_queue(
                 tracks.ok_or(crate::ipc::error::QUEUE_REVISION_MISMATCH)?,
@@ -172,6 +213,7 @@ impl AppState {
     }
 
     pub fn set_playback_modes(&self, shuffle_mode: bool, loop_mode: bool) -> PlaybackQueuePreview {
+        let _gate = self.playback_control.lock();
         let mut queue = self.playback_queue.write();
         if queue.shuffle_mode != shuffle_mode {
             queue.next_index = None;
@@ -181,12 +223,21 @@ impl AppState {
         queue.preview()
     }
 
-    pub fn set_current_track(&self, track_id: &str) {
+    pub fn preview(&self) -> PlaybackQueuePreview {
+        self.playback_queue.write().preview()
+    }
+
+    pub fn edit_queue(&self, edit: QueueEdit) -> PlaybackQueuePreview {
+        let _gate = self.playback_control.lock();
         let mut queue = self.playback_queue.write();
-        let Some(&index) = queue.index_by_id.get(track_id) else {
-            return;
-        };
-        queue.select_track(index);
+        queue.edit(edit);
+        queue.preview()
+    }
+
+    fn plan_changed(&self, message: Option<&str>) {
+        self.event_bus.publish(PlayerEvent::PlaybackPlanChanged {
+            message: message.map(str::to_owned),
+        });
     }
 
     pub fn run_playback_control<T>(
@@ -199,6 +250,9 @@ impl AppState {
             *intent = allowed;
         }
         let result = job();
+        if allow_auto == Some(true) {
+            self.check_sleep_session();
+        }
         if allow_auto == Some(true) && result.is_err() {
             *intent = false;
         }
@@ -214,21 +268,44 @@ impl AppState {
     }
 
     pub fn stop_playback(&self) -> Result<(), String> {
-        self.run_playback_control(Some(false), || {
-            self.audio.stop().map_err(|err| err.to_string())?;
-            *self.player_state.write() = PlayerState::Stopped;
-            Ok(())
-        })
+        // 先通知引擎取消正在打开的候选，再等待串行门闩。
+        self.stopping.fetch_add(1, Ordering::AcqRel);
+        let mut intent = self.playback_control.lock();
+        let result = self.stop_locked(&mut intent, None);
+        self.stopping.fetch_sub(1, Ordering::AcqRel);
+        result
+    }
+
+    fn stop_locked(&self, intent: &mut bool, message: Option<&str>) -> Result<(), String> {
+        *intent = false;
+        let had_timer = self.playback_queue.write().sleep.take().is_some();
+        let result = self.audio.stop().map_err(|err| err.to_string());
+        *self.player_state.write() = PlayerState::Stopped;
+        if had_timer {
+            self.plan_changed(message);
+        }
+        result
     }
 
     pub fn advance_track(&self, direction: TrackAdvance) -> Result<(), String> {
-        let intent = self.playback_control.lock();
-        let start = if *intent && *self.player_state.read() == PlayerState::Playing {
-            PlaybackStart::ForcePlaying
-        } else {
-            PlaybackStart::PreserveState
-        };
-        self.advance_track_with_start(direction, start)
+        self.advance_manual(direction, false)
+    }
+
+    pub fn advance_manual(&self, direction: TrackAdvance, force: bool) -> Result<(), String> {
+        let mut intent = self.playback_control.lock();
+        if self.sleep_due(None) {
+            return self.stop_locked(&mut intent, Some("睡眠定时已到，播放已停止"));
+        }
+        let mut queue = self.playback_queue.write();
+        if queue.cancel_end() {
+            self.plan_changed(Some("已切换曲目，播完停止已取消"));
+        }
+        let play = force
+            || (*intent && *self.player_state.read() == PlayerState::Playing)
+            || (matches!(direction, TrackAdvance::Next) && !queue.pending.is_empty());
+        drop(queue);
+        *intent = play;
+        self.advance_locked(direction, false, &mut intent)
     }
 
     /// 系统入口恢复所选曲目：同一会话保留位置，选曲改变或会话结束则重新加载。
@@ -256,6 +333,14 @@ impl AppState {
     /// 按 id 查询队列内曲目（SMTC 元数据展示用）。
     pub fn queue_track_by_id(&self, track_id: &str) -> Option<PlaybackQueueTrack> {
         let queue = self.playback_queue.read();
+        if let Some(track) = queue
+            .active
+            .iter()
+            .chain(queue.pending.iter().map(|e| &e.track))
+            .find(|t| t.id == track_id)
+        {
+            return Some(track.clone());
+        }
         queue
             .index_by_id
             .get(track_id)
@@ -267,89 +352,192 @@ impl AppState {
         self.playback_queue.read().current_track().cloned()
     }
 
-    pub fn handle_playback_ended(&self, track_id: &str) -> Result<(), String> {
-        // 必须与手动停止共用门闩，不能“检查后解锁、稍后提交”。
-        let intent = self.playback_control.lock();
-        if !*intent || *self.player_state.read() != PlayerState::Playing {
+    pub fn handle_playback_ended(&self, track_id: &str, session_id: u64) -> Result<(), String> {
+        let mut intent = self.playback_control.lock();
+        if !*intent
+            || session_id != self.audio.session_id()
+            || *self.player_state.read() != PlayerState::Playing
+            || !self.playback_queue.read().is_current_track(track_id)
+        {
             return Ok(());
         }
-        let next = {
+        if self.sleep_due(Some(track_id)) {
+            return self.stop_locked(&mut intent, Some("睡眠定时已到，播放已停止"));
+        }
+        self.advance_locked(TrackAdvance::Next, true, &mut intent)
+    }
+
+    // 所有入口均已持有 playback_control。等待音频回执时释放队列锁，
+    // 预览和 SMTC 仍能读取预留条目。只有确认切换后才改变游标。
+    fn advance_locked(
+        &self,
+        direction: TrackAdvance,
+        natural: bool,
+        intent: &mut bool,
+    ) -> Result<(), String> {
+        loop {
+            if self.stopping.load(Ordering::Acquire) != 0 {
+                return Ok(());
+            }
+            if self.sleep_due(None) {
+                return self.stop_locked(intent, Some("睡眠定时已到，播放已停止"));
+            }
             let mut queue = self.playback_queue.write();
-            if !queue.is_current_track(track_id) {
+            let candidate = queue.candidate(direction, natural);
+            let track = match &candidate {
+                Candidate::Repeat(track) => track.clone(),
+                Candidate::Temporary(entry) => entry.track.clone(),
+                Candidate::Regular => {
+                    let Some(index) = queue.resolve_advance_index(direction) else {
+                        break;
+                    };
+                    queue.tracks[index].clone()
+                }
+                Candidate::Stop => break,
+            };
+            let deadline = match queue.sleep {
+                Some(Sleep::Deadline(at)) => Some(at),
+                _ => None,
+            };
+            drop(queue);
+
+            let stopping = self.stopping.clone();
+            let path = PathBuf::from(&track.path);
+            let result = if *intent {
+                self.audio
+                    .start_new(path.clone(), track.id.clone(), move || {
+                        stopping.load(Ordering::Acquire) != 0
+                            || deadline.is_some_and(|at| sleep::now_ms() >= at)
+                    })
+            } else {
+                Ok(())
+            };
+            if matches!(result, Err(seraph_audio::BackendError::TransitionCancelled)) {
+                if self.sleep_due(None) {
+                    return self.stop_locked(intent, Some("睡眠定时已到，播放已停止"));
+                }
                 return Ok(());
             }
 
-            if queue.loop_mode {
-                queue.current_track().cloned()
-            } else if queue.tracks.len() > 1 {
-                queue.advance(TrackAdvance::Next)
-            } else {
-                None
-            }
-        };
-
-        if let Some(track) = next {
-            self.play_track(&track, PlaybackStart::ForcePlaying)?;
-        } else {
-            *self.player_state.write() = PlayerState::Stopped;
-            self.event_bus.publish(PlayerEvent::PlaybackStopped);
-        }
-
-        Ok(())
-    }
-
-    fn advance_track_with_start(
-        &self,
-        direction: TrackAdvance,
-        start: PlaybackStart,
-    ) -> Result<(), String> {
-        let next = {
             let mut queue = self.playback_queue.write();
-            queue.advance(direction)
-        };
-
-        let Some(track) = next else {
+            match candidate {
+                Candidate::Temporary(_) => match &result {
+                    Ok(()) => queue.start_temporary(),
+                    Err(error @ seraph_audio::BackendError::UnsupportedFormat(_)) => {
+                        queue.pending.pop_front();
+                        self.plan_changed(Some(&format!("已跳过《{}》：{error}", track.title)));
+                        continue;
+                    }
+                    // 输出设备故障不代表条目失效，保留队首供用户重试。
+                    Err(_) => {}
+                },
+                Candidate::Regular => {
+                    // 普通队列保留原有失败选曲语义，用户可再次按下一首跳过坏文件。
+                    queue.advance(direction);
+                    if !*intent || result.is_err() {
+                        self.event_bus.publish(PlayerEvent::TrackChanged {
+                            track_id: track.id.clone(),
+                        });
+                        self.event_bus.publish(PlayerEvent::Progress {
+                            track_id: track.id.clone(),
+                            seconds: 0.0,
+                            total: track.duration as f64,
+                            output_latency: 0.0,
+                            output_stats: None,
+                        });
+                    }
+                }
+                Candidate::Repeat(_) => {}
+                Candidate::Stop => unreachable!(),
+            }
+            drop(queue);
+            self.plan_changed(None);
+            if let Err(error) = result {
+                *intent = false;
+                *self.player_state.write() = PlayerState::Stopped;
+                return Err(error.to_string());
+            }
+            if *intent {
+                *self.player_state.write() = PlayerState::Playing;
+                crate::ipc::cache::note_playback_started(&path);
+            }
             return Ok(());
-        };
-        self.play_track(&track, start)
-    }
-
-    fn play_track(&self, track: &PlaybackQueueTrack, start: PlaybackStart) -> Result<(), String> {
-        let should_play = match start {
-            PlaybackStart::ForcePlaying => true,
-            PlaybackStart::PreserveState => false,
-        };
-
-        // 选择先同步给所有窗口。文件打开失败时仍停在明确的失败曲目，下一次
-        // “下一首”可以继续推进，不会被前端旧索引重置回上一首。
-        self.event_bus.publish(PlayerEvent::TrackChanged {
-            track_id: track.id.clone(),
-        });
-        self.event_bus.publish(PlayerEvent::Progress {
-            track_id: track.id.clone(),
-            seconds: 0.0,
-            total: track.duration as f64,
-            output_latency: 0.0,
-            output_stats: None,
-        });
-        if should_play {
-            let result = self
-                .audio
-                .play_file(PathBuf::from(&track.path), track.id.clone(), 0.0);
-            *self.player_state.write() = if result.is_ok() {
-                PlayerState::Playing
-            } else {
-                PlayerState::Stopped
-            };
-            result.map_err(|err| err.to_string())?;
-            crate::ipc::cache::note_playback_started(std::path::Path::new(&track.path));
         }
-
+        *intent = false;
+        *self.player_state.write() = PlayerState::Stopped;
+        self.event_bus.publish(PlayerEvent::PlaybackStopped);
         Ok(())
     }
 }
 
+enum Candidate {
+    Stop,
+    Repeat(PlaybackQueueTrack),
+    Temporary(TemporaryEntry),
+    Regular,
+}
+
 impl PlaybackQueue {
+    fn cancel_end(&mut self) -> bool {
+        if matches!(self.sleep, Some(Sleep::End { .. })) {
+            self.sleep = None;
+            return true;
+        }
+        false
+    }
+
+    fn edit(&mut self, edit: QueueEdit) {
+        let front = matches!(edit, QueueEdit::Prepend { .. });
+        match edit {
+            QueueEdit::Append { tracks } | QueueEdit::Prepend { tracks } => {
+                // 插第一项之前先确定原列表的续播位置。
+                self.resolve_advance_index(TrackAdvance::Next);
+                let mut entries = tracks
+                    .into_iter()
+                    .map(|track| {
+                        self.entry_sequence += 1;
+                        TemporaryEntry {
+                            track,
+                            entry_id: self.entry_sequence,
+                        }
+                    })
+                    .collect::<VecDeque<_>>();
+                if front {
+                    entries.append(&mut self.pending);
+                    self.pending = entries;
+                } else {
+                    self.pending.append(&mut entries);
+                }
+            }
+            QueueEdit::Remove { id } => self.pending.retain(|e| e.entry_id != id),
+            QueueEdit::Clear => self.pending.clear(),
+        }
+    }
+
+    fn candidate(&self, direction: TrackAdvance, natural: bool) -> Candidate {
+        if natural && self.loop_mode {
+            return self
+                .current_track()
+                .cloned()
+                .map_or(Candidate::Stop, Candidate::Repeat);
+        }
+        if matches!(direction, TrackAdvance::Next) {
+            if let Some(entry) = self.pending.front() {
+                return Candidate::Temporary(entry.clone());
+            }
+        }
+        if natural && self.tracks.len() <= 1 && self.active.is_none() {
+            Candidate::Stop
+        } else {
+            Candidate::Regular
+        }
+    }
+
+    fn start_temporary(&mut self) {
+        self.take_resume();
+        self.active = self.pending.pop_front().map(|e| e.track);
+    }
+
     fn sync_update(
         &mut self,
         tracks: Option<Vec<PlaybackQueueTrack>>,
@@ -357,13 +545,58 @@ impl PlaybackQueue {
         recent_track_ids: Vec<String>,
         shuffle_mode: bool,
         loop_mode: bool,
-        sync: QueueSyncToken,
+        mut sync: QueueSyncToken,
     ) -> Result<PlaybackQueuePreview, String> {
         if self.sync_token.as_ref().is_some_and(|previous| {
             previous.client_id == sync.client_id && previous.sequence >= sync.sequence
         }) {
             return Ok(self.preview());
         }
+        if tracks.is_none()
+            && !self.sync_token.as_ref().is_some_and(|previous| {
+                previous.client_id == sync.client_id && previous.revision == sync.revision
+            })
+        {
+            return Err(crate::ipc::error::QUEUE_REVISION_MISMATCH.into());
+        }
+        let scope_changed = self
+            .sync_token
+            .as_ref()
+            .is_some_and(|old| old.scope != sync.scope);
+        let explicit = scope_changed
+            || self
+                .sync_token
+                .as_ref()
+                .is_some_and(|old| old.selection != sync.selection);
+        if scope_changed {
+            self.pending.clear();
+        }
+        if explicit {
+            self.active = None;
+            self.cancel_end();
+        }
+        // 元数据与播放事件的回传不能反向选曲，也不能把临时条目的下标写进原队列。
+        let follow = !explicit && sync.selection.is_some() && self.sync_token.is_some();
+        let anchor = self.tracks.get(self.current_index).map(|t| t.id.as_str());
+        let current_track_index = if follow {
+            tracks.as_ref().map_or(self.current_index, |items| {
+                items
+                    .iter()
+                    .position(|t| Some(t.id.as_str()) == anchor)
+                    .unwrap_or(current_track_index)
+            })
+        } else {
+            current_track_index
+        };
+        let recent_track_ids = if follow {
+            self.recent_track_ids.clone()
+        } else {
+            recent_track_ids
+        };
+        let extras = std::mem::take(&mut sync.extras)
+            .into_iter()
+            .map(|t| (t.id.clone(), t))
+            .collect::<HashMap<_, _>>();
         if let Some(tracks) = tracks {
             self.sync(
                 tracks,
@@ -373,11 +606,6 @@ impl PlaybackQueue {
                 loop_mode,
             );
         } else {
-            if !self.sync_token.as_ref().is_some_and(|previous| {
-                previous.client_id == sync.client_id && previous.revision == sync.revision
-            }) {
-                return Err(crate::ipc::error::QUEUE_REVISION_MISMATCH.into());
-            }
             self.sync_selection(
                 current_track_index,
                 recent_track_ids,
@@ -385,6 +613,20 @@ impl PlaybackQueue {
                 loop_mode,
                 false,
             );
+        }
+        for track in self
+            .active
+            .iter_mut()
+            .chain(self.pending.iter_mut().map(|e| &mut e.track))
+        {
+            if let Some(fresh) = self
+                .index_by_id
+                .get(&track.id)
+                .map(|&i| &self.tracks[i])
+                .or_else(|| extras.get(&track.id))
+            {
+                track.clone_from(fresh);
+            }
         }
         self.sync_token = Some(sync);
         Ok(self.preview())
@@ -459,7 +701,11 @@ impl PlaybackQueue {
                 .collect();
             self.history_cursor = self.history.len().saturating_sub(1);
         }
-        if let Some(id) = self.current_track().map(|track| track.id.clone()) {
+        if let Some(id) = self
+            .tracks
+            .get(self.current_index)
+            .map(|track| track.id.clone())
+        {
             self.record_history(&id);
         }
     }
@@ -533,9 +779,18 @@ impl PlaybackQueue {
 
     fn preview(&mut self) -> PlaybackQueuePreview {
         let next_index = self.resolve_advance_index(TrackAdvance::Next);
+        self.preview_sequence += 1;
         PlaybackQueuePreview {
+            version: self.preview_sequence,
+            temporary: self.pending.iter().cloned().collect(),
+            active_temporary_id: self.active.as_ref().map(|t| t.id.clone()),
+            sleep: self.sleep.as_ref().map(Sleep::view),
             current_track_id: self.current_track().map(|track| track.id.clone()),
-            next_track_id: next_index.map(|index| self.tracks[index].id.clone()),
+            next_track_id: self
+                .pending
+                .front()
+                .map(|e| e.track.id.clone())
+                .or_else(|| next_index.map(|index| self.tracks[index].id.clone())),
             shuffle_mode: self.shuffle_mode,
         }
     }
@@ -552,12 +807,15 @@ impl PlaybackQueue {
                 self.history_cursor = cursor;
             }
         }
+        self.active = None;
         self.select_track(index);
         self.current_track().cloned()
     }
 
     fn current_track(&self) -> Option<&PlaybackQueueTrack> {
-        self.tracks.get(self.current_index)
+        self.active
+            .as_ref()
+            .or_else(|| self.tracks.get(self.current_index))
     }
 
     fn is_current_track(&self, track_id: &str) -> bool {
@@ -696,6 +954,9 @@ mod tests {
 
     fn sync_token(revision: &str, sequence: u64) -> QueueSyncToken {
         QueueSyncToken {
+            scope: None,
+            selection: None,
+            extras: vec![],
             client_id: "main".into(),
             revision: revision.into(),
             sequence,
@@ -834,7 +1095,7 @@ mod tests {
             PlayerState::DeviceLost,
         ] {
             *state.player_state.write() = stopped;
-            state.handle_playback_ended("a").unwrap();
+            state.handle_playback_ended("a", 0).unwrap();
             assert_eq!(state.current_queue_track().unwrap().id, "a");
         }
     }
@@ -847,7 +1108,7 @@ mod tests {
         state.stop_playback().unwrap();
         // 模拟较早的 PlaybackStarted 事件晚于停止回执才被转发；不能改变停止意图。
         *state.player_state.write() = PlayerState::Playing;
-        state.handle_playback_ended("a").unwrap();
+        state.handle_playback_ended("a", 0).unwrap();
         assert_eq!(state.current_queue_track().unwrap().id, "a");
     }
 
@@ -863,7 +1124,7 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             started_tx.send(()).unwrap();
-            let result = worker_state.handle_playback_ended("a");
+            let result = worker_state.handle_playback_ended("a", 0);
             done_tx.send(result).unwrap();
         });
         started_rx
@@ -891,7 +1152,7 @@ mod tests {
         *state.player_state.write() = PlayerState::Playing;
         *state.playback_control.lock() = true;
         let rx = state.event_bus.subscribe();
-        assert!(state.handle_playback_ended("a").is_err());
+        assert!(state.handle_playback_ended("a", 0).is_err());
         let events = rx.try_iter().collect::<Vec<_>>();
         let frontend = events
             .iter()
@@ -1038,6 +1299,165 @@ mod tests {
             Some(queue.advance(TrackAdvance::Next).unwrap().id),
             preview.next_track_id
         );
+    }
+
+    #[test]
+    fn temporary_order_resume_shuffle_and_duplicate_ids() {
+        for shuffle in [false, true] {
+            for natural in [false, true] {
+                let mut q = PlaybackQueue::default();
+                let token = |n| QueueSyncToken {
+                    selection: Some(1),
+                    scope: Some("p".into()),
+                    ..sync_token("v1", n)
+                };
+                let preview = q
+                    .sync_update(
+                        Some(tracks(&["a", "b", "c"])),
+                        0,
+                        vec![],
+                        shuffle,
+                        false,
+                        token(1),
+                    )
+                    .unwrap();
+                let reserved = preview.next_track_id.unwrap();
+                q.edit(QueueEdit::Append {
+                    tracks: tracks(&["x", "y", "y"]),
+                });
+                q.edit(QueueEdit::Prepend {
+                    tracks: tracks(&["z"]),
+                });
+                let pending = q.preview().temporary;
+                assert_ne!(pending[2].entry_id, pending[3].entry_id);
+                q.edit(QueueEdit::Remove {
+                    id: pending[2].entry_id,
+                });
+                assert_eq!(q.pending.back().unwrap().entry_id, pending[3].entry_id);
+                for (i, expected) in ["z", "x", "y"].iter().enumerate() {
+                    assert_eq!(q.preview().next_track_id.as_deref(), Some(*expected));
+                    let Candidate::Temporary(entry) = q.candidate(TrackAdvance::Next, natural)
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(&entry.track.id, expected);
+                    assert_eq!(q.pending.len(), 3 - i);
+                    q.start_temporary();
+                    let preview = q
+                        .sync_update(
+                            Some(tracks(&["a", "b", "c"])),
+                            0,
+                            vec![expected.to_string()],
+                            shuffle,
+                            false,
+                            token(i as u64 + 2),
+                        )
+                        .unwrap();
+                    assert_eq!(preview.current_track_id.as_deref(), Some(*expected));
+                }
+                assert_eq!(q.preview().next_track_id.as_ref(), Some(&reserved));
+                assert_eq!(q.advance(TrackAdvance::Next).unwrap().id, reserved);
+                if !shuffle {
+                    assert_eq!(reserved, "b");
+                    assert_eq!(q.advance(TrackAdvance::Next).unwrap().id, "c");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loop_only_overrides_natural_advance_and_scope_change_clears_entries() {
+        let mut q = PlaybackQueue::default();
+        q.sync_update(
+            Some(tracks(&["a", "b"])),
+            0,
+            vec![],
+            false,
+            true,
+            sync_token("v1", 1),
+        )
+        .unwrap();
+        q.edit(QueueEdit::Append {
+            tracks: tracks(&["x", "y"]),
+        });
+        assert!(
+            matches!(q.candidate(TrackAdvance::Next, true), Candidate::Repeat(t) if t.id == "a")
+        );
+        assert!(
+            matches!(q.candidate(TrackAdvance::Next, false), Candidate::Temporary(e) if e.track.id == "x")
+        );
+        let changed = QueueSyncToken {
+            scope: Some("second".into()),
+            ..sync_token("v1", 2)
+        };
+        q.sync_update(None, 0, vec![], false, false, changed)
+            .unwrap();
+        assert!(q.pending.is_empty());
+    }
+
+    #[test]
+    fn end_timer_beats_loop_and_interruption_and_ignores_stale_end() {
+        let state = AppState::new();
+        state.sync_playback_queue(tracks(&["a", "b"]), 0, vec![], false, true);
+        state.edit_queue(QueueEdit::Append {
+            tracks: tracks(&["x"]),
+        });
+        *state.player_state.write() = PlayerState::Playing;
+        *state.playback_control.lock() = true;
+        state.set_sleep(None, true).unwrap();
+        let rx = state.event_bus.subscribe();
+        state.handle_playback_ended("a", 99).unwrap();
+        assert!(state.preview().sleep.is_some());
+        state.handle_playback_ended("a", 0).unwrap();
+        state.handle_playback_ended("a", 0).unwrap();
+        assert_eq!(
+            rx.try_iter()
+                .filter(|e| matches!(e, PlayerEvent::PlaybackStopped))
+                .count(),
+            1
+        );
+        assert_eq!(*state.player_state.read(), PlayerState::Stopped);
+        assert!(state.preview().sleep.is_none());
+        assert_eq!(state.preview().next_track_id.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn timer_replaces_cancels_and_expires_even_paused() {
+        let state = AppState::new();
+        state.sync_playback_queue(tracks(&["a", "b"]), 0, vec![], false, false);
+        *state.player_state.write() = PlayerState::Paused;
+        state.set_sleep(None, true).unwrap();
+        assert!(state.sleep_due(Some("a")));
+        state.set_sleep(Some(60), false).unwrap();
+        assert!(!state.sleep_due(Some("a")));
+        assert!(state
+            .playback_queue
+            .read()
+            .sleep
+            .as_ref()
+            .unwrap()
+            .due(sleep::now_ms() + 3_600_000, None));
+        assert!(state.set_sleep(None, false).unwrap().sleep.is_none());
+        state.playback_queue.write().sleep = Some(Sleep::Deadline(0));
+        state.advance_track(TrackAdvance::Next).unwrap();
+        assert_eq!(state.current_queue_track().unwrap().id, "a");
+        assert!(state.preview().sleep.is_none());
+        assert_eq!(*state.player_state.read(), PlayerState::Stopped);
+    }
+
+    #[test]
+    fn missing_temporary_is_skipped_once_with_reason() {
+        let state = AppState::new();
+        state.sync_playback_queue(tracks(&["a"]), 0, vec![], false, false);
+        state.edit_queue(QueueEdit::Append {
+            tracks: tracks(&["missing"]),
+        });
+        *state.player_state.write() = PlayerState::Playing;
+        *state.playback_control.lock() = true;
+        let rx = state.event_bus.subscribe();
+        state.handle_playback_ended("a", 0).unwrap();
+        assert!(state.preview().temporary.is_empty());
+        assert!(rx.try_iter().any(|event| matches!(event, PlayerEvent::PlaybackPlanChanged {message: Some(m)} if m.contains("已跳过"))));
     }
 
     #[test]

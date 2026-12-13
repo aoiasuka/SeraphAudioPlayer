@@ -7,6 +7,7 @@ import { usePlayerStore } from "@/store/player";
 
 export function UpNextCard() {
   const playNextPreview = usePlayerStore((s) => s.playNextPreview);
+  const loop = usePlayerStore((s) => s.loopMode);
   const next = usePlayerStore((s) => s.nextTrackPreview());
   const [coverFailed, setCoverFailed] = useState(false);
   const cover = coverSrc(next?.cover);
@@ -20,7 +21,7 @@ export function UpNextCard() {
   return (
     <div className="space-y-2">
       <h3 className="font-tw text-[10px] font-bold text-ink3 tracking-[3px] uppercase">
-        UP NEXT — 下一首
+        UP NEXT — {loop ? "手动下一首" : "下一首"}
       </h3>
       <div
         onContextMenu={(event) =>

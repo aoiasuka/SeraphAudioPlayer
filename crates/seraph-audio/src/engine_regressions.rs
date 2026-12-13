@@ -67,7 +67,7 @@ fn bug_audit_07_resume_checks_selected_track_identity_and_preserves_position() {
         _stream: None,
     });
 
-    let resumed = engine.play_file_with_fallback(missing.clone(), "a".into(), None, 85.0);
+    let resumed = engine.play_file_with_fallback(missing.clone(), "a".into(), None, 85.0, None);
     let position = shared.progress_seconds();
     let same_track_resumed = !shared.paused.load(Ordering::Acquire);
     let _ = rx.try_iter().collect::<Vec<_>>();
@@ -86,6 +86,23 @@ fn bug_audit_07_resume_checks_selected_track_identity_and_preserves_position() {
     assert!(!events
         .iter()
         .any(|event| matches!(event, PlayerEvent::PlaybackResumed)));
+}
+
+#[test]
+fn cancelled_transition_does_not_start_or_report_a_file_error() {
+    let bus = EventBus::new();
+    let rx = bus.subscribe();
+    let controller = PlaybackController::new(bus);
+    let missing = std::env::temp_dir().join(format!("seraph-cancel-{}.flac", std::process::id()));
+    assert!(!missing.exists());
+    let initial = controller.session_id();
+    let result = controller.start_new(missing, "a".into(), || true);
+    assert!(matches!(result, Err(BackendError::TransitionCancelled)));
+    assert_ne!(controller.session_id(), initial);
+    assert!(!rx.try_iter().any(|e| matches!(
+        e,
+        PlayerEvent::PlaybackStarted { .. } | PlayerEvent::Error { .. }
+    )));
 }
 
 struct UnseekableDecoder {

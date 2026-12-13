@@ -24,6 +24,8 @@ mod online_lyrics;
 mod prelude;
 mod qq_des;
 mod remote_covers;
+mod repair;
+pub use repair::*;
 mod snapshot;
 mod storage;
 #[cfg(test)]

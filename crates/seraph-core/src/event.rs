@@ -23,7 +23,11 @@ pub enum PlayerEvent {
     PlaybackPaused,
     PlaybackResumed,
     PlaybackStopped,
+    PlaybackPlanChanged {
+        message: Option<String>,
+    },
     PlaybackEnded {
+        session_id: u64,
         track_id: TrackId,
     },
     TrackChanged {

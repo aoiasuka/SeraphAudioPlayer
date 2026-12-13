@@ -4,7 +4,8 @@ import { lyricDocument } from "@/lib/lyrics/document";
 import { invoke } from "@/lib/tauri";
 import { usePlayerStore } from "@/store/player";
 import type { Track } from "@/types/track";
-import { playbackQueueTracks, resetPlaybackQueueSync, syncPlaybackModes, syncPlaybackQueue } from "./queueSync";
+import { editTemporary, setSleepTimer } from "./plan";
+import { acceptPreview, playbackQueueTracks, resetPlaybackQueueSync, syncPlaybackModes, syncPlaybackQueue } from "./queueSync";
 import type { PlaybackQueuePreview } from "./types";
 
 vi.mock("@/lib/tauri", async (importOriginal) => ({
@@ -216,6 +217,67 @@ describe("播放范围（PLAY6-01）", () => {
     vi.restoreAllMocks();
     invokeMock.mockReset().mockResolvedValue({ currentTrackId: "c", nextTrackId: "a", shuffleMode: false });
     set({ ...usePlayerStore.getInitialState(), playlist: tracks, isPlaying: false });
+  });
+
+  it("修复后整库刷新与重新加载都按原 ID 保留收藏、歌单顺序和当前曲目", async () => {
+    const original = tracks.map((track) => ({ ...track, id: "local-" + track.id }));
+    const moved = original.map((track) => ({ ...track, path: "E:/Moved/" + track.title + ".flac" }));
+    const liked = { "local-b": true };
+    const userPlaylists = [{ id: "p", name: "专辑", trackIds: ["local-c", "local-b", "local-a"], createdAt: 1 }];
+    for (const boot of [false, true]) {
+      set({ playlist: boot ? [] : original, liked, userPlaylists, currentTrackIndex: 1, persistedCurrentTrackId: "local-b" });
+      invokeMock.mockResolvedValueOnce(moved);
+      await get().loadBackendLibrary();
+      expect(get().playlist.map((track) => track.id)).toEqual(original.map((track) => track.id));
+      expect(get().currentTrack()?.path).toBe("E:/Moved/b.flac");
+      expect(get().liked).toEqual(liked);
+      expect(get().userPlaylists).toEqual(userPlaylists);
+    }
+  });
+
+  it("歌单外插队和元数据刷新不会扩大原范围，也不会写回歌单", async () => {
+    const temporary = [{ entryId: 7, track: tracks[1]! }];
+    const confirmed = { ...preview, currentTrackId: "c", nextTrackId: "b", shuffleMode: false, temporary, version: 2 };
+    const edit = deferred<PlaybackQueuePreview>();
+    set({ playScope: scope, currentTrackIndex: 2 });
+    await syncPlaybackQueue(get, set);
+    invokeMock.mockReturnValueOnce(edit.promise);
+    const pending = editTemporary({ action: "append", tracks: [tracks[1]!] });
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("edit_temporary_queue", expect.anything()));
+    expect(get().playbackQueuePreview?.temporary).toBeUndefined();
+    edit.resolve(confirmed);
+    await pending;
+    expect(get().nextTrackPreview()?.id).toBe("b");
+    set({ currentTrackIndex: 1 });
+    expect(playbackQueueTracks(get()).map((t) => t.id)).toEqual(["c", "a"]);
+    const active = { ...confirmed, currentTrackId: "b", activeTemporaryId: "b", temporary: [], nextTrackId: "a", version: 3 };
+    acceptPreview(get, set, active);
+    acceptPreview(get, set, confirmed);
+    expect(get().nextTrackPreview()?.id).toBe("a");
+    set({ playlist: tracks.map((t) => t.id === "b" ? { ...t, path: "D:/new.flac" } : t) });
+    invokeMock.mockResolvedValueOnce(active);
+    await syncPlaybackQueue(get, set);
+    expect(invokeMock.mock.calls.at(-1)?.[1]).toMatchObject({
+      sync: { scope: scope.key, extras: [{ id: "b", path: "D:/new.flac" }] },
+    });
+    expect(get().playScope?.trackIds).toEqual(["c", "a"]);
+  });
+
+  it("重复设定定时后忽略过期回执，取消成功才清空", async () => {
+    const delayed = deferred<PlaybackQueuePreview>();
+    invokeMock.mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce({ ...preview, version: 2, sleep: { title: "b", remainingMs: null } });
+    const pending = setSleepTimer(15);
+    await setSleepTimer(null, true);
+    delayed.resolve({ ...preview, version: 1, sleep: { title: null, remainingMs: 900000 } });
+    await pending;
+    expect(get().playbackQueuePreview?.sleep?.title).toBe("b");
+    invokeMock.mockRejectedValueOnce(new Error("无法取消"));
+    await expect(setSleepTimer(null)).rejects.toThrow();
+    expect(get().playbackQueuePreview?.sleep?.title).toBe("b");
+    invokeMock.mockResolvedValueOnce({ ...preview, version: 3, sleep: null });
+    await setSleepTimer(null);
+    expect(get().playbackQueuePreview?.sleep).toBeNull();
   });
 
   it("从列表点歌后，只把该列表按其顺序同步给后端，下标是队列内下标", async () => {

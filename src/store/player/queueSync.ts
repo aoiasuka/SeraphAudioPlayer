@@ -1,7 +1,7 @@
 import { invoke, normalizeIpcError } from "@/lib/tauri";
 import { trackById, trackIndexById } from "@/lib/trackIndex";
 import type { Track } from "@/types/track";
-import type { PlaybackQueuePreview, PlayScope, PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
+import type { QueueTrack, PlaybackQueuePreview, PlayScope, PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 
 const clientId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 let sequence = 0;
@@ -17,10 +17,10 @@ let scopeMemo: { playlist: Track[]; scope: PlayScope; tracks: Track[]; ids: Set<
 /**
  * 实际的播放队列（PLAY6-01）：有播放范围时是范围内仍在曲库里的曲目（按范围顺序），
  * 否则是整个曲库。当前曲目不在范围内（如被删除后切到别的歌）时退回整个曲库，
- * 保证「当前曲目一定在队列里」。同一组 (playlist, scope) 返回同一个数组引用。
+ * 后端已确认的临时曲目例外，它不改变原播放范围。同一组 (playlist, scope) 返回同一个数组引用。
  */
 export function playbackQueueTracks(
-  state: Pick<PlayerStore, "playlist" | "playScope" | "currentTrackIndex">
+  state: Pick<PlayerStore, "playlist" | "playScope" | "currentTrackIndex" | "playbackQueuePreview">
 ): Track[] {
   const { playlist, playScope } = state;
   if (!playScope) return playlist;
@@ -36,7 +36,10 @@ export function playbackQueueTracks(
     scopeMemo = { playlist, scope: playScope, tracks, ids };
   }
   const currentId = playlist[state.currentTrackIndex]?.id;
-  if (scopeMemo.tracks.length === 0 || (currentId !== undefined && !scopeMemo.ids.has(currentId))) {
+  const preview = state.playbackQueuePreview;
+  const temporary = currentId && (preview?.activeTemporaryId === currentId ||
+    preview?.temporary?.some((entry) => entry.track.id === currentId));
+  if (scopeMemo.tracks.length === 0 || (currentId !== undefined && !temporary && !scopeMemo.ids.has(currentId))) {
     return playlist;
   }
   return scopeMemo.tracks;
@@ -51,7 +54,7 @@ function queueIndex(state: PlayerStore, queue: Track[]) {
 
 function sameQueueState(a: PlayerStore, b: PlayerStore) {
   return a.playlist === b.playlist && a.playScope === b.playScope &&
-    a.currentTrackIndex === b.currentTrackIndex &&
+    a.currentTrackIndex === b.currentTrackIndex && a.manualSelection === b.manualSelection &&
     a.recentTrackIds === b.recentTrackIds && a.shuffleMode === b.shuffleMode &&
     a.loopMode === b.loopMode && a.systemResume === b.systemResume;
 }
@@ -65,6 +68,17 @@ export function resetPlaybackQueueSync() {
   pending.clear();
 }
 
+export function queueTrack({ id, path, title, artist, album, cover, duration }: Track): QueueTrack {
+  return { id, path, title, artist, album, cover, duration };
+}
+
+export function acceptPreview(get: PlayerStoreGet, set: PlayerStoreSet, preview: PlaybackQueuePreview) {
+  if (!preview || (get().playbackQueuePreview?.version ?? 0) > (preview.version ?? 0)) return;
+  const confirmed = preview.sleep ? { ...preview, receivedAt: Date.now() } : preview;
+  set({ playbackQueuePreview: confirmed });
+  return confirmed;
+}
+
 export function playbackQueueArgs(get: PlayerStoreGet) {
   const state = get();
   const { recentTrackIds, shuffleMode, loopMode } = state;
@@ -72,16 +86,7 @@ export function playbackQueueArgs(get: PlayerStoreGet) {
   const currentTrackIndex = queueIndex(state, queue);
 
   return {
-    tracks: queue.map((track) => ({
-      id: track.id,
-      path: track.path,
-      // SMTC 系统媒体浮窗展示用元数据
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      cover: track.cover,
-      duration: track.duration,
-    })),
+    tracks: queue.map(queueTrack),
     currentTrackIndex,
     recentTrackIds,
     shuffleMode,
@@ -117,13 +122,23 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
   // 一旦发出新请求，旧回执就不能证明后端仍在原状态（例如快速开→关）。
   acknowledged = null;
   const requestSequence = ++sequence;
+  const plan = state.playbackQueuePreview;
+  const extraIds = new Set(plan?.temporary?.map((entry) => entry.track.id));
+  if (plan?.activeTemporaryId) extraIds.add(plan.activeTemporaryId);
+  const extras = [...extraIds].flatMap((id) => {
+    const track = trackById(state.playlist, id);
+    return track ? [queueTrack(track)] : [];
+  });
   const args = {
     // 后端的下标是队列内下标，不是曲库下标
     currentTrackIndex: queueIndex(state, queue),
     recentTrackIds: state.recentTrackIds,
     shuffleMode: state.shuffleMode,
     loopMode: state.loopMode,
-    sync: { clientId, revision, sequence: requestSequence, resume: state.systemResume },
+    sync: {
+      clientId, revision, sequence: requestSequence, resume: state.systemResume,
+      scope: state.playScope?.key ?? null, selection: state.manualSelection, extras,
+    },
   };
   const send = (full: boolean) => invoke<PlaybackQueuePreview>("sync_playback_queue", {
     ...args, ...(full ? { tracks } : {}),
@@ -141,8 +156,8 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
       if (!preview || requestSequence !== sequence) return;
       acknowledgedRevision = revision;
       if (!sameQueueState(get(), state)) return;
-      acknowledged = { state, preview };
-      set({ playbackQueuePreview: preview });
+      const confirmed = acceptPreview(get, set, preview);
+      if (confirmed) acknowledged = { state, preview: confirmed };
     })
     .finally(() => { pending.delete(request); });
   pending.add(request);

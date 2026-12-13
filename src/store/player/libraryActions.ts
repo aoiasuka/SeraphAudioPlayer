@@ -178,7 +178,8 @@ export function mergeIncomingTrack(existing: Track, incoming: Track) {
     sourceId: incoming.sourceId ?? existing.sourceId,
     cacheMissing: incoming.cacheMissing ?? false,
   };
-  if (incomingLyrics.lines.length === 0 && existingLyrics.lines.length > 0) {
+  // 修复或重新导入移动文件后，按新摘要重新获取歌词（包括新路径的同名歌词）。
+  if (existing.path === incoming.path && incomingLyrics.lines.length === 0 && existingLyrics.lines.length > 0) {
     return { ...merged, lyrics: existingLyrics, lyricsLoaded: true };
   }
   return { ...merged, lyrics: incomingLyrics };

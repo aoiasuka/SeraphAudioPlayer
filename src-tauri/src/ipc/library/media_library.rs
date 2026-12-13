@@ -158,7 +158,9 @@ pub(crate) fn network_servers_of(tracks: &[ImportedTrack]) -> HashSet<String> {
         .collect()
 }
 
-fn read_library_snapshot_for_update(app: &AppHandle) -> Result<Arc<LibrarySnapshot>, String> {
+pub(super) fn read_library_snapshot_for_update(
+    app: &AppHandle,
+) -> Result<Arc<LibrarySnapshot>, String> {
     if let Some(snapshot) = LIBRARY_MEMORY.read().as_ref() {
         return Ok(Arc::clone(snapshot));
     }

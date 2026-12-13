@@ -2,10 +2,17 @@ use super::prelude::*;
 use sha2::{Digest, Sha256};
 
 pub(crate) fn content_fingerprint(path: &Path) -> Result<String, String> {
+    fingerprint_while(path, || true)
+}
+
+pub(super) fn fingerprint_while(path: &Path, active: impl Fn() -> bool) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|err| format!("读取音频指纹失败：{err}"))?;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        if !active() {
+            return Err("已取消检查".into());
+        }
         let count = file.read(&mut buffer).map_err(|err| err.to_string())?;
         if count == 0 {
             break;

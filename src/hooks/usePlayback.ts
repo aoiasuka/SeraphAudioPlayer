@@ -9,7 +9,8 @@ import { usePlayerStore } from "@/store/player";
 import { usePlayerEvents } from "@/hooks/usePlayerEvents";
 import { bumpPlayEpoch, preparingTrackId } from "@/store/player/playEpoch";
 import { resetNextIndexCache, seekGuard, withRecentTrack } from "@/store/player/playbackActions";
-import { syncPlaybackQueue } from "@/store/player/queueSync";
+import { acceptPreview, syncPlaybackQueue } from "@/store/player/queueSync";
+import type { PlaybackQueuePreview } from "@/store/player/types";
 import { cacheTrackLyrics } from "@/store/player/lyricsCache";
 
 /** device_lost 之后多久内的 "device lost: …" 通用错误视为同一次故障。 */
@@ -80,6 +81,13 @@ export function usePlayback() {
     return () => { disposed = true; unlisten?.(); };
   }, []);
   const handleBackendEvent = useCallback((event: { type: string; [key: string]: unknown }) => {
+    if (event.type === "playback_plan_changed") {
+      if (typeof event.message === "string") usePlayerStore.getState().showNotification(event.message);
+      void invoke<PlaybackQueuePreview>("get_playback_plan")
+        .then((plan) => acceptPreview(usePlayerStore.getState, usePlayerStore.setState, plan))
+        .catch((err) => console.warn("读取播放队列失败", err));
+      return;
+    }
     if (event.type === "progress") {
       // 审2-R12：NaN/Infinity 的进度事件直接丢弃，避免污染 currentTime 后 UI 显示 "NaN:NaN"
       if (typeof event.seconds === "number" && !Number.isFinite(event.seconds)) {

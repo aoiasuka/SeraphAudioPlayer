@@ -48,6 +48,30 @@ mod tests {
     }
 }
 
+#[tauri::command]
+pub async fn edit_temporary_queue(
+    state: State<'_, AppState>,
+    edit: crate::state::QueueEdit,
+) -> IpcResult<PlaybackQueuePreview> {
+    let state = (*state).clone();
+    run_blocking(move || Ok(state.edit_queue(edit))).await
+}
+
+#[tauri::command]
+pub async fn get_playback_plan(state: State<'_, AppState>) -> IpcResult<PlaybackQueuePreview> {
+    Ok(state.preview())
+}
+
+#[tauri::command]
+pub async fn set_sleep_timer(
+    state: State<'_, AppState>,
+    minutes: Option<u32>,
+    end: bool,
+) -> IpcResult<PlaybackQueuePreview> {
+    let state = (*state).clone();
+    run_blocking(move || state.set_sleep(minutes, end)).await
+}
+
 /// async（BE-04）：同步命令在主线程执行，首次同步要反序列化整个队列（5 万首约 10 MB）。
 /// 请求乱序由 `sync.sequence` 在后端校验，不依赖命令的执行顺序。
 #[tauri::command]
@@ -79,13 +103,14 @@ pub async fn sync_playback_queue(
 }
 
 #[tauri::command]
-pub fn set_playback_modes(
+pub async fn set_playback_modes(
     state: State<'_, AppState>,
     shuffle_mode: bool,
     loop_mode: bool,
 ) -> IpcResult<PlaybackQueuePreview> {
     debug!("ipc::set_playback_modes -> shuffle={shuffle_mode}, loop={loop_mode}");
-    Ok(state.set_playback_modes(shuffle_mode, loop_mode))
+    let state = (*state).clone();
+    run_blocking(move || Ok(state.set_playback_modes(shuffle_mode, loop_mode))).await
 }
 
 #[tauri::command]
@@ -153,10 +178,10 @@ pub async fn seek(state: State<'_, AppState>, seconds: f64) -> IpcResult<()> {
 }
 
 #[tauri::command]
-pub async fn next_track(state: State<'_, AppState>) -> IpcResult<()> {
+pub async fn next_track(state: State<'_, AppState>, force: Option<bool>) -> IpcResult<()> {
     debug!("ipc::next_track");
     let state = (*state).clone();
-    run_blocking(move || state.advance_track(TrackAdvance::Next)).await
+    run_blocking(move || state.advance_manual(TrackAdvance::Next, force.unwrap_or(false))).await
 }
 
 #[tauri::command]

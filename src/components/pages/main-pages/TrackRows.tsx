@@ -4,6 +4,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { useVirtualRows } from "@/hooks/useVirtualRows";
 import { formatSeconds } from "@/lib/format";
 import { trackIndexById as sharedTrackIndexById } from "@/lib/trackIndex";
+import { editTemporary } from "@/store/player/plan";
 import { buildTrackMenuEntries } from "@/lib/trackMenu";
 import { cn } from "@/lib/utils";
 import { useRememberedState } from "@/lib/viewMemory";
@@ -131,7 +132,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
       </div>
       {/* 检索 + 排序工具行 */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <label className="flex h-8 min-w-[180px] flex-1 items-center gap-2 border-[1.5px] border-line bg-card px-2.5 transition-colors focus-within:border-ink">
+        <label className="flex h-8 min-w-[125px] flex-1 items-center gap-2 border-[1.5px] border-line bg-card px-2.5 transition-colors focus-within:border-ink">
           <Search className="h-3.5 w-3.5 shrink-0 text-ink3" />
           <input
             value={query}
@@ -195,7 +196,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
         </button>
       </div>
       {selectionMode && (
-        <div className="mb-3 flex flex-wrap items-center gap-3 border-[1.5px] border-line bg-card px-3 py-2 font-tw text-xs">
+        <div className="mb-3 flex flex-wrap items-center gap-2 border-[1.5px] border-line bg-card px-3 py-2 font-tw text-xs">
           <label className="flex cursor-pointer items-center gap-2 font-bold text-ink">
             <input
               ref={selectAllRef}
@@ -209,6 +210,13 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
             {query.trim() ? "全选搜索结果" : "全选"}
           </label>
           <span className="text-ink3" aria-live="polite">已选择 {selectedTracks.length} / {displayTracks.length} 首</span>
+          {(["prepend", "append"] as const).map((action) => (
+            <button key={action} className="stamp-btn h-7 px-2 disabled:opacity-40"
+              disabled={!selectedTracks.length || isFiltering}
+              onClick={() => void editTemporary({ action, tracks: selectedTracks })}>
+              {action === "prepend" ? "下一首播放" : "加入临时队列"}
+            </button>
+          ))}
           <button
             type="button"
             disabled={selectedTracks.length === 0 || isFiltering}
@@ -249,7 +257,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
                 if (!selectionMode && index >= 0) loadTrack(index, { forcePlay: true, scope: playScope });
               }}
               onContextMenu={(event) =>
-                showContextMenu(event, buildTrackMenuEntries(track, { scope: playScope }))
+                showContextMenu(event, buildTrackMenuEntries(track, { scope: playScope, selected: selectionMode && selectedIds.has(track.id) ? selectedTracks : undefined }))
               }
               className={cn(
                 "archive-card group relative grid h-[49px] select-none grid-cols-[50px_minmax(0,1fr)_64px_30px_30px_30px] xl:grid-cols-[58px_minmax(0,1fr)_118px_64px_40px_34px_34px] items-center gap-2 xl:gap-3 px-3 xl:px-4 mb-2.5",

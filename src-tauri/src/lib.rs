@@ -26,6 +26,9 @@ pub fn run() {
     let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             ipc::playback::play,
+            ipc::playback::edit_temporary_queue,
+            ipc::playback::get_playback_plan,
+            ipc::playback::set_sleep_timer,
             ipc::playback::sync_playback_queue,
             ipc::playback::set_playback_modes,
             ipc::playback::pause,
@@ -47,6 +50,10 @@ pub fn run() {
             ipc::cache::clear_cache,
             ipc::cache::get_cache_status,
             ipc::cache::update_cache_settings,
+            ipc::library::check_library_files,
+            ipc::library::cancel_library_check,
+            ipc::library::inspect_replacement,
+            ipc::library::repair_library_files,
             ipc::library::get_playlist,
             ipc::library::get_track_info,
             ipc::library::delete_track,
@@ -138,6 +145,7 @@ pub fn run() {
                     .asset_protocol_scope()
                     .allow_directory(app_dir.join("covers"), false);
             }
+            app.state::<AppState>().start_sleep_clock();
             ipc::events::wire_event_bus(app.handle().clone());
             // Windows 系统媒体控件：媒体键 + 锁屏/音量浮窗曲目展示
             #[cfg(windows)]

@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { ListMusic } from "lucide-react";
+import { createPortal } from "react-dom";
+import { SleepTimer } from "@/components/player/SleepTimer";
+import { ImmersiveQueue } from "@/components/immersive/ImmersiveQueue";
 import { DeviceMenu } from "@/components/player/DeviceMenu";
 import { PlaybackControls } from "@/components/player/PlaybackControls";
 import { VolumeControl } from "@/components/player/VolumeControl";
@@ -11,6 +15,7 @@ import { usePlayerStore } from "@/store/player";
 import { useImmersiveStore } from "@/store/immersive";
 
 export function MiniPlayer() {
+  const [queueOpen, setQueueOpen] = useState(false);
   const track = usePlayerStore((s) => s.currentTrack());
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const immersiveOpen = useImmersiveStore((s) => s.isOpen);
@@ -35,10 +40,10 @@ export function MiniPlayer() {
   const showCover = cover !== "" && !coverFailed;
 
   return (
-    <footer className="border-t border-ink/20 bg-card px-6 py-3">
-      <div className="flex items-center justify-between gap-5">
+    <footer className="border-t border-ink/20 bg-card px-3 py-2 xl:px-5 xl:py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div
-          className="flex min-w-0 items-center gap-4"
+          className="flex min-w-24 flex-1 items-center gap-3"
           onContextMenu={(event) => {
             if (track) showContextMenu(event, buildCurrentTrackMenuEntries(track));
           }}
@@ -75,15 +80,19 @@ export function MiniPlayer() {
           </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="order-last flex w-full justify-center xl:order-none xl:w-auto">
           <PlaybackControls />
-          <div className="flex items-center gap-3">
-            <VolumeControl />
-            <DeviceMenu />
-          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <SleepTimer />
+          <button className="hover:text-stamp" title="播放队列" aria-label="打开播放队列" aria-haspopup="dialog"
+            onClick={() => setQueueOpen(true)}><ListMusic size={17} /></button>
+          {queueOpen && createPortal(<ImmersiveQueue onClose={() => setQueueOpen(false)} />, document.body)}
+          <VolumeControl />
+          <DeviceMenu />
         </div>
       </div>
-      <div className="mt-3">
+      <div className="mt-1 xl:mt-3">
         <WaveformProgress />
       </div>
     </footer>
