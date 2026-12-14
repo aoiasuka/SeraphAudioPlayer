@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  autoLayout,
   clampRect,
   collides,
   DEFAULT_GRID_LAYOUT,
@@ -7,7 +8,7 @@ import {
   GRID_PANEL_IDS,
   GRID_ROWS,
   moveItem,
-  orderForNarrow,
+  readingOrder,
   PANEL_MIN_SIZE,
   resizeItem,
   resolveLayout,
@@ -58,6 +59,21 @@ describe("gridLayout engine (v0.4.9)", () => {
     }
   });
 
+  it("所有非空组合都填满自动网格，频域仪表始终对齐", () => {
+    expect(autoLayout(ALL)).toEqual(DEFAULT_GRID_LAYOUT);
+    for (let mask = 1; mask < 1 << ALL.length; mask++) {
+      const visible = ALL.filter((_, i) => mask & (1 << i));
+      const layout = autoLayout(visible);
+      assertNoOverlap(layout, visible);
+      assertInBounds(layout, visible);
+      expect(visible.reduce((sum, id) => sum + layout[id].w * layout[id].h, 0)).toBe(144);
+      if (visible.includes("spectrum") && visible.includes("spectrogram")) {
+        const { x, w, y, h } = layout.spectrum;
+        expect(layout.spectrogram).toMatchObject({ x, w, y: y + h });
+      }
+    }
+  });
+
   it("clampRect enforces per-panel minimum size and grid bounds", () => {
     expect(clampRect({ x: 0, y: 0, w: 1, h: 1 }, "spectrum")).toEqual({
       x: 0,
@@ -94,7 +110,7 @@ describe("gridLayout engine (v0.4.9)", () => {
     const next = moveItem(DEFAULT_GRID_LAYOUT, visible, "scope", 3, 0);
     expect(next).not.toBeNull();
     expect(next!.scope).toMatchObject({ x: 3, y: 0 });
-    expect(next!.spectrum).toMatchObject({ x: 3, y: 3 });
+    expect(next!.spectrum).toMatchObject({ x: 4, y: 4 });
     assertNoOverlap(next!, visible);
   });
 
@@ -137,9 +153,9 @@ describe("gridLayout engine (v0.4.9)", () => {
   it("resolveLayout compacts the visible subset upward when panels hide", () => {
     const visible: AnalysisPanelId[] = ["scope", "spectrogram"];
     const rects = resolveLayout(DEFAULT_GRID_LAYOUT, visible);
-    // 频谱隐藏：示波器从 y4 浮到 y0，瀑布贴上来
-    expect(rects.scope).toMatchObject({ x: 3, y: 0 });
-    expect(rects.spectrogram).toMatchObject({ x: 3, y: 3 });
+    // 频谱隐藏后，瀑布与示波器依次上浮。
+    expect(rects.scope).toMatchObject({ x: 4, y: 4 });
+    expect(rects.spectrogram).toMatchObject({ x: 4, y: 0 });
     assertNoOverlap(rects, visible);
     assertInBounds(rects, visible);
   });
@@ -156,13 +172,13 @@ describe("gridLayout engine (v0.4.9)", () => {
     assertInBounds(rects, visible);
   });
 
-  it("orderForNarrow sorts panels by reading order (y, then x)", () => {
-    expect(orderForNarrow(DEFAULT_GRID_LAYOUT, [...ALL])).toEqual([
+  it("readingOrder sorts panels by reading order (y, then x)", () => {
+    expect(readingOrder(DEFAULT_GRID_LAYOUT, [...ALL])).toEqual([
       "loudness",
       "spectrum",
-      "scope",
-      "levels",
       "spectrogram",
+      "levels",
+      "scope",
       "field",
     ]);
   });

@@ -41,6 +41,8 @@ const LazyNotification = lazy(() =>
   }))
 );
 
+const TOOL_LYRICS_KEY = "seraph-tool-lyrics-open";
+
 function App() {
   useRevealWindow();
   useHydratePlayerStore();
@@ -54,6 +56,16 @@ function App() {
   const isDraggingFiles = useFileDropImport();
   const hasTrack = usePlayerStore((s) => s.currentTrack() !== null);
   const immersiveOpen = useImmersiveStore((s) => s.isOpen);
+  const toolView = usePlayerStore((s) => s.activeView === "analysis" || s.activeView === "eq");
+  const [lyricsOpen, setLyricsOpen] = useState(() => {
+    try { return localStorage.getItem(TOOL_LYRICS_KEY) === "true"; }
+    catch { return false; }
+  });
+  const toggleLyrics = () => {
+    setLyricsOpen(!lyricsOpen);
+    try { localStorage.setItem(TOOL_LYRICS_KEY, String(!lyricsOpen)); }
+    catch { /* 本机存储不可用时仍允许在本次会话内切换。 */ }
+  };
   const closeImmersive = useImmersiveStore((s) => s.close);
   const settingsOpen = usePlayerStore((s) => s.settingsOpen);
   const hasNotification = usePlayerStore((s) => s.notification !== null);
@@ -73,7 +85,10 @@ function App() {
     <div className="h-full w-full overflow-hidden flex flex-col app-shell">
       <SplashScreen />
       <div className="relative w-full h-full min-h-0 min-w-0 overflow-hidden flex flex-col app-shell select-none">
-        <TitleBar />
+        <TitleBar
+          lyricsOpen={lyricsOpen}
+          onToggleLyrics={toolView && hasTrack && !immersiveOpen ? toggleLyrics : undefined}
+        />
 
         {/* 保留资料库的滚动与筛选状态；隐藏时，各可视化组件同步停止取帧。 */}
         <div
@@ -82,9 +97,9 @@ function App() {
         >
           <Sidebar />
           <MainPages />
-          {hasTrack && (
+          {hasTrack && (!toolView || lyricsOpen) && (
             <Suspense fallback={null}>
-              <LazyRightPanel />
+              <LazyRightPanel lyricsOnly={toolView} />
             </Suspense>
           )}
         </div>

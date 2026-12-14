@@ -21,7 +21,9 @@ import {
   DEFAULT_GRID_LAYOUT,
   GRID_COLS,
   GRID_ROWS,
-  orderForNarrow,
+  autoLayout,
+  panelNumber,
+  readingOrder,
   resolveLayout,
   type GridLayout,
   type GridRect,
@@ -74,6 +76,7 @@ const fmt1 = (value: number | null) => (value === null ? "--.-" : value.toFixed(
 function Panel({
   no,
   title,
+  help,
   metaRef,
   metaText,
   className,
@@ -81,6 +84,7 @@ function Panel({
   children,
 }: {
   no: string;
+  help?: string;
   title: string;
   metaRef?: React.MutableRefObject<HTMLSpanElement | null>;
   metaText?: string;
@@ -92,17 +96,32 @@ function Panel({
     <section
       style={style}
       className={cn(
-        "flex min-h-0 flex-col overflow-hidden border-[1.5px] border-ink bg-card shadow-[3px_3px_0_rgba(43,39,34,0.1)]",
+        "relative flex min-h-0 min-w-0 flex-col overflow-hidden border-[1.5px] border-ink bg-card shadow-[3px_3px_0_rgba(43,39,34,0.1)]",
         className
       )}
     >
-      <header className="flex items-center gap-2.5 border-b-[1.5px] border-line px-2.5 py-1.5">
+      <header className="flex shrink-0 items-center gap-1.5 border-b-[1.5px] border-line px-2 py-1">
         <span className="shrink-0 bg-ink px-1.5 py-0.5 font-tw text-[9px] font-bold tracking-[2px] text-paper">
           {no}
         </span>
-        <h2 className="truncate font-tw text-[10px] font-bold tracking-[2px] text-ink2">
+        <h2 className="truncate font-tw text-[10px] font-bold tracking-[1px] text-ink2">
           {title}
         </h2>
+        {help && (
+          <div className="group">
+            <button
+              type="button"
+              aria-label="响度积分说明"
+              aria-describedby="loudness-help"
+              className="grid size-4 place-items-center rounded-full border border-ink3 font-tw text-[11px] font-bold leading-none text-ink2 hover:text-stamp focus-visible:outline-stamp"
+            >?</button>
+            <span
+              id="loudness-help"
+              role="tooltip"
+              className="pointer-events-none invisible absolute inset-x-2 top-7 z-10 bg-ink px-3 py-2 text-xs leading-relaxed text-paper group-hover:visible group-focus-within:visible"
+            >{help}</span>
+          </div>
+        )}
         <span
           ref={metaRef}
           className="ml-auto whitespace-nowrap font-tw text-[10px] font-bold text-brown"
@@ -110,7 +129,9 @@ function Panel({
           {metaText ?? ""}
         </span>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col p-2.5">{children}</div>
+      <div className={cn("flex flex-col p-2", help ? "flex-auto justify-evenly" : "min-h-0 flex-1")}>
+        {children}
+      </div>
     </section>
   );
 }
@@ -180,30 +201,22 @@ function SettingToggle({
   );
 }
 
-/** 2xl（1536px）断点检测：宽屏用仪表网格，窄屏回退纵向滚动 */
-function useWideLayout() {
-  const [wide, setWide] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(min-width: 1536px)").matches
-  );
+/** 歌词抽屉会改变容器宽度，即使窗口尺寸不变。 */
+function useAnalysisWidth() {
+  const host = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
   useEffect(() => {
-    if (typeof window.matchMedia !== "function") return undefined;
-    const query = window.matchMedia("(min-width: 1536px)");
-    const onChange = () => setWide(query.matches);
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
+    const el = host.current;
+    if (!el) return;
+    const measure = () => setWidth(el.clientWidth || el.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, []);
-  return wide;
+  return { host, width };
 }
-
-const RIGHT_PANEL_ORDER: AnalysisPanelId[] = [
-  "spectrum",
-  "scope",
-  "spectrogram",
-  "field",
-];
 
 /** custom 网格：GridRect → 内联 grid 定位（Tailwind 动态类名不参与 JIT，走 style） */
 const gridAreaStyle = (rect: GridRect): React.CSSProperties => ({
@@ -214,82 +227,12 @@ const gridAreaStyle = (rect: GridRect): React.CSSProperties => ({
 });
 
 /** custom 布局容器：12×12 视口分数网格 */
-const CUSTOM_GRID_CONTAINER: React.CSSProperties = {
+const GRID_CONTAINER: React.CSSProperties = {
   display: "grid",
   gridTemplateColumns: `repeat(${GRID_COLS}, minmax(0,1fr))`,
   gridTemplateRows: `repeat(${GRID_ROWS}, minmax(0,1fr))`,
-  gap: "0.75rem",
-  overflow: "hidden",
+  gap: "0.5rem",
 };
-
-interface WideLayout {
-  container: React.CSSProperties;
-  leftCol: React.CSSProperties | null;
-  place: Partial<Record<AnalysisPanelId, React.CSSProperties>>;
-}
-
-/**
- * 按可见面板集合计算宽屏网格：
- * 左列固定放响度 + 电平；右区按 [频谱, 示波器, 瀑布, 声场] 的可见顺序填充——
- * 4 块 = 频谱大幅 / 示波器扁条 / 瀑布+声场同行；3 块 = 首块大幅 + 两块同行；
- * 2 块 = 各占整行；1 块 = 独占。面板隐藏后其余自动补位。
- */
-function computeWideLayout(panels: Record<AnalysisPanelId, boolean>): WideLayout {
-  const hasLeft = panels.loudness || panels.levels;
-  const right = RIGHT_PANEL_ORDER.filter((id) => panels[id]);
-  const place: WideLayout["place"] = {};
-  const c1 = hasLeft ? 2 : 1;
-  const c2 = c1 + 1;
-  const span = `${c1} / ${c2 + 1}`;
-  const at = (column: string, row: string): React.CSSProperties => ({
-    gridColumn: column,
-    gridRow: row,
-    minHeight: 0,
-    minWidth: 0,
-  });
-
-  let rowsTemplate = "minmax(0,1fr)";
-  if (right.length === 4) {
-    rowsTemplate = "minmax(0,1fr) minmax(0,0.55fr) minmax(0,1fr)";
-    place[right[0]!] = at(span, "1");
-    place[right[1]!] = at(span, "2");
-    place[right[2]!] = at(String(c1), "3");
-    place[right[3]!] = at(String(c2), "3");
-  } else if (right.length === 3) {
-    rowsTemplate = "minmax(0,1.15fr) minmax(0,1fr)";
-    place[right[0]!] = at(span, "1");
-    place[right[1]!] = at(String(c1), "2");
-    place[right[2]!] = at(String(c2), "2");
-  } else if (right.length === 2) {
-    rowsTemplate = "minmax(0,1fr) minmax(0,1fr)";
-    place[right[0]!] = at(span, "1");
-    place[right[1]!] = at(span, "2");
-  } else if (right.length === 1) {
-    place[right[0]!] = at(span, "1");
-  }
-  const rowCount = right.length === 4 ? 3 : right.length >= 2 ? 2 : 1;
-
-  const columns =
-    right.length === 0
-      ? "minmax(0,1fr)"
-      : hasLeft
-        ? "minmax(300px,29%) minmax(0,1.15fr) minmax(0,1fr)"
-        : "minmax(0,1.15fr) minmax(0,1fr)";
-
-  return {
-    container: {
-      display: "grid",
-      gridTemplateColumns: columns,
-      gridTemplateRows: rowsTemplate,
-      gap: "0.75rem",
-      overflow: "hidden",
-    },
-    leftCol: hasLeft
-      ? { gridColumn: "1", gridRow: `1 / ${rowCount + 1}`, minHeight: 0 }
-      : null,
-    place,
-  };
-}
 
 /**
  * 声学分析页：响度（EBU R128）/ 电平（条表·VU）/ 声场 / 频谱 / 瀑布 / 示波器
@@ -325,28 +268,18 @@ export function AnalysisPage() {
     setPanelVisible,
   } = settings;
 
-  const wide = useWideLayout();
+  const { host, width } = useAnalysisWidth();
+  const wide = width >= 900;
   const visibleIds = ANALYSIS_PANEL_IDS.filter((id) => panels[id]);
   const visibleCount = visibleIds.length;
 
-  // custom 布局：可见子集压缩补位后的实际格位；auto 沿用智能补位模板
   const activeCustom = layoutMode === "custom" ? customLayout : null;
-  const layout = wide && !activeCustom ? computeWideLayout(panels) : null;
-  const customPlace =
-    wide && activeCustom ? resolveLayout(activeCustom, visibleIds) : null;
-  const narrowOrder =
-    !wide && activeCustom ? orderForNarrow(activeCustom, visibleIds) : null;
-  // custom 下左列 wrapper 打散（display:contents），响度/电平各自入格
-  const splitLeftCol = activeCustom !== null;
-
-  const placeFor = (id: AnalysisPanelId): React.CSSProperties | undefined => {
-    if (customPlace) {
-      const rect = customPlace[id];
-      return rect ? gridAreaStyle(rect) : undefined;
-    }
-    if (narrowOrder) return { order: narrowOrder.indexOf(id) };
-    return wide ? layout?.place[id] : undefined;
-  };
+  const layout = activeCustom ? resolveLayout(activeCustom, visibleIds) : autoLayout(visibleIds);
+  const order = readingOrder(layout, visibleIds);
+  const compactLoudness = wide && width < 1160 && layout.loudness?.w === 3;
+  const numberFor = (id: AnalysisPanelId) => panelNumber(order.indexOf(id));
+  const placeFor = (id: AnalysisPanelId) =>
+    wide ? gridAreaStyle(layout[id]!) : { order: order.indexOf(id) };
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsBoxRef = useRef<HTMLDivElement | null>(null);
@@ -501,7 +434,7 @@ export function AnalysisPage() {
     resetAnalysisSession(viewRef.current);
   }, [currentTrackId]);
 
-  // 窗口变窄（<1536px）时布局编辑不可用，强制退出
+  // 容器变窄时退出网格编辑。
   useEffect(() => {
     if (!wide) setEditing(false);
   }, [wide]);
@@ -788,210 +721,207 @@ export function AnalysisPage() {
   const narrowPanel = "min-h-[280px] shrink-0";
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* 页眉行：档案标识 + 待机印 + 面板设置入口 */}
-      <div className="mb-2 flex h-7 shrink-0 items-center gap-2.5">
-        <span className="bg-ink px-2 py-0.5 font-tw text-[10px] font-bold tracking-[2px] text-paper">
-          ACOUSTIC ANALYSIS
-        </span>
-        <span className="hidden truncate font-tw text-[10px] font-bold tracking-[1px] text-ink3 sm:inline">
-          声学分析 · 积分仅累计本次页面内响度仪表开启时的播放片段
-        </span>
-        {standby ? (
-          <span className="border-[1.5px] border-dashed border-brown px-2 py-0.5 font-tw text-[9px] font-bold tracking-[1px] text-brown">
-            待机 HOLD · 播放后实时运行
-          </span>
-        ) : null}
-        <div
-          ref={settingsBoxRef}
-          className="relative ml-auto flex items-center gap-1.5"
-        >
-          {editing ? (
-            <>
-              <span className="hidden border-[1.5px] border-dashed border-brown px-2 py-0.5 font-tw text-[9px] font-bold tracking-[1px] text-brown xl:inline">
-                BLUEPRINT · 拖拽标题移动 · 右下角缩放 · ESC 退出
-              </span>
-              <button
-                type="button"
-                onClick={() => setDraftLayout({ ...DEFAULT_GRID_LAYOUT })}
-                className="border-[1.5px] border-line bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
-              >
-                恢复默认布局
-              </button>
-              <button
-                type="button"
-                onClick={cancelLayoutEdit}
-                className="border-[1.5px] border-line bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={commitLayoutEdit}
-                className="border-[1.5px] border-ink bg-ink px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-paper transition-colors hover:bg-ink2"
-              >
-                完成 ✓
-              </button>
-            </>
-          ) : null}
-          {!editing && wide && visibleCount > 0 ? (
-            <button
-              type="button"
-              onClick={startLayoutEdit}
-              className="border-[1.5px] border-ink bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink transition-colors hover:bg-paper2"
-            >
-              LAYOUT 布局
-            </button>
-          ) : null}
-          {editing ? null : (
-          <button
-            type="button"
-            aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen((open) => !open)}
-            className={cn(
-              "border-[1.5px] px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] transition-colors",
-              settingsOpen
-                ? "border-ink bg-ink text-paper"
-                : "border-ink bg-card text-ink hover:bg-paper2"
-            )}
-          >
-            PANELS 面板设置
-          </button>
+    <div ref={host} className="relative flex min-h-0 flex-1 flex-col gap-3">
+      <header className="relative z-10 shrink-0">
+        <span className="file-tab">FILE — ANALYSIS SUITE</span>
+        <div className="folder-card flex items-center gap-3 whitespace-nowrap px-4 py-2">
+          <h1 className="mr-auto font-serif text-[22px] font-black leading-none text-ink">声学分析</h1>
+          {standby && !editing && (
+            <span title="播放后实时运行" className="border border-dashed border-brown px-2 py-0.5 font-tw text-[10px] font-bold tracking-wider text-brown">
+              待机 HOLD
+            </span>
           )}
-          {settingsOpen ? (
-            <div className="absolute right-0 top-8 z-40 max-h-[70vh] w-[300px] overflow-y-auto border-[1.5px] border-ink bg-card p-3 shadow-[4px_4px_0_rgba(43,39,34,0.18)]">
-              <p className="mb-2 border-b-[1.5px] border-line pb-1.5 font-tw text-[10px] font-bold tracking-[2px] text-ink2">
-                ANALYSIS SETTINGS · 显示内容
-              </p>
-              <div className="space-y-2">
-                <div>
-                  <SettingToggle
-                    label="NO.01 LOUDNESS · 响度"
-                    checked={panels.loudness}
-                    onChange={(v) => setPanelVisible("loudness", v)}
-                  />
-                  {panels.loudness ? (
-                    <SettingToggle
-                      indent
-                      label="目标偏差标尺行"
-                      checked={loudnessShowDeviation}
-                      onChange={settings.setLoudnessShowDeviation}
-                    />
-                  ) : null}
-                </div>
-                <div>
-                  <SettingToggle
-                    label="NO.02 LEVELS · 电平表"
-                    checked={panels.levels}
-                    onChange={(v) => setPanelVisible("levels", v)}
-                  />
-                  {panels.levels && levelsMode === "bar" ? (
-                    <>
-                      <SettingToggle
-                        indent
-                        label="PEAK 峰值行"
-                        checked={levelsShowPeak}
-                        onChange={settings.setLevelsShowPeak}
-                      />
-                      <SettingToggle
-                        indent
-                        label="RMS 均方根行"
-                        checked={levelsShowRms}
-                        onChange={settings.setLevelsShowRms}
-                      />
-                    </>
-                  ) : null}
-                </div>
-                <div>
-                  <SettingToggle
-                    label="NO.03 SOUND FIELD · 声场"
-                    checked={panels.field}
-                    onChange={(v) => setPanelVisible("field", v)}
-                  />
-                  {panels.field ? (
-                    <SettingToggle
-                      indent
-                      label="相关度表（ρ）"
-                      checked={fieldShowCorrelation}
-                      onChange={settings.setFieldShowCorrelation}
-                    />
-                  ) : null}
-                </div>
-                <div>
-                  <SettingToggle
-                    label="NO.04 SPECTRUM · 频谱"
-                    checked={panels.spectrum}
-                    onChange={(v) => setPanelVisible("spectrum", v)}
-                  />
-                  {panels.spectrum ? (
-                    <SettingToggle
-                      indent
-                      label="峰值保持虚线"
-                      checked={spectrumShowPeakHold}
-                      onChange={settings.setSpectrumShowPeakHold}
-                    />
-                  ) : null}
-                </div>
-                <SettingToggle
-                  label="NO.05 SPECTROGRAM · 瀑布"
-                  checked={panels.spectrogram}
-                  onChange={(v) => setPanelVisible("spectrogram", v)}
-                />
-                <div>
-                  <SettingToggle
-                    label="NO.06 OSCILLOSCOPE · 示波器"
-                    checked={panels.scope}
-                    onChange={(v) => setPanelVisible("scope", v)}
-                  />
-                  {panels.scope ? (
-                    <>
-                      <SettingToggle
-                        indent
-                        label="触发对齐（锁相稳定波形）"
-                        checked={scopeTrigger}
-                        onChange={settings.setScopeTrigger}
-                      />
-                      <SettingToggle
-                        indent
-                        label="L/R 分离显示"
-                        checked={scopeSplit}
-                        onChange={settings.setScopeSplit}
-                      />
-                    </>
-                  ) : null}
-                </div>
-              </div>
-              <div className="mt-3 border-t-[1.5px] border-line pt-2.5">
-                <p className="mb-1.5 font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
-                  RENDER QUALITY · 声场画质
-                </p>
-                <div className="grid grid-cols-4 gap-1">
-                  {([
-                    ["auto", "自动"],
-                    ["high", "高"],
-                    ["balanced", "均衡"],
-                    ["eco", "节能"],
-                  ] as Array<[FieldQualityMode, string]>).map(([modeKey, label]) => (
-                    <ModeTab
-                      key={modeKey}
-                      active={fieldQualityMode === modeKey}
-                      label={label}
-                      onClick={() => settings.setFieldQualityMode(modeKey)}
-                    />
-                  ))}
-                </div>
-              </div>
+          <div
+            ref={settingsBoxRef}
+            className="relative flex items-center gap-1.5"
+          >
+            {editing ? (
+              <>
+                <span className="hidden border-[1.5px] border-dashed border-brown px-2 py-0.5 font-tw text-[9px] font-bold tracking-[1px] text-brown xl:inline">
+                  BLUEPRINT · 拖拽标题移动 · 右下角缩放 · ESC 退出
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDraftLayout({ ...DEFAULT_GRID_LAYOUT })}
+                  className="border-[1.5px] border-line bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
+                >
+                  恢复默认布局
+                </button>
+                <button
+                  type="button"
+                  onClick={cancelLayoutEdit}
+                  className="border-[1.5px] border-line bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={commitLayoutEdit}
+                  className="border-[1.5px] border-ink bg-ink px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-paper transition-colors hover:bg-ink2"
+                >
+                  完成 ✓
+                </button>
+              </>
+            ) : null}
+            {!editing && wide && visibleCount > 0 ? (
               <button
                 type="button"
-                onClick={settings.resetAnalysisSettings}
-                className="mt-3 w-full border-[1.5px] border-line px-2 py-1 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
+                onClick={startLayoutEdit}
+                className="border-[1.5px] border-ink bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink transition-colors hover:bg-paper2"
               >
-                恢复默认设置
+                LAYOUT 布局
               </button>
-            </div>
-          ) : null}
+            ) : null}
+            {editing ? null : (
+              <button
+                type="button"
+                aria-expanded={settingsOpen}
+                onClick={() => setSettingsOpen((open) => !open)}
+                className={cn(
+                  "border-[1.5px] px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] transition-colors",
+                  settingsOpen
+                    ? "border-ink bg-ink text-paper"
+                    : "border-ink bg-card text-ink hover:bg-paper2"
+                )}
+              >
+                PANELS 面板设置
+              </button>
+            )}
+            {settingsOpen ? (
+              <div className="absolute right-0 top-8 z-40 max-h-[70vh] w-[300px] overflow-y-auto border-[1.5px] border-ink bg-card p-3 shadow-[4px_4px_0_rgba(43,39,34,0.18)]">
+                <p className="mb-2 border-b-[1.5px] border-line pb-1.5 font-tw text-[10px] font-bold tracking-[2px] text-ink2">
+                  ANALYSIS SETTINGS · 显示内容
+                </p>
+                <div className="space-y-2">
+                  <div>
+                    <SettingToggle
+                      label="LOUDNESS · 响度"
+                      checked={panels.loudness}
+                      onChange={(v) => setPanelVisible("loudness", v)}
+                    />
+                    {panels.loudness ? (
+                      <SettingToggle
+                        indent
+                        label="目标偏差标尺行"
+                        checked={loudnessShowDeviation}
+                        onChange={settings.setLoudnessShowDeviation}
+                      />
+                    ) : null}
+                  </div>
+                  <div>
+                    <SettingToggle
+                      label="LEVELS · 电平表"
+                      checked={panels.levels}
+                      onChange={(v) => setPanelVisible("levels", v)}
+                    />
+                    {panels.levels && levelsMode === "bar" ? (
+                      <>
+                        <SettingToggle
+                          indent
+                          label="PEAK 峰值行"
+                          checked={levelsShowPeak}
+                          onChange={settings.setLevelsShowPeak}
+                        />
+                        <SettingToggle
+                          indent
+                          label="RMS 均方根行"
+                          checked={levelsShowRms}
+                          onChange={settings.setLevelsShowRms}
+                        />
+                      </>
+                    ) : null}
+                  </div>
+                  <div>
+                    <SettingToggle
+                      label="SOUND FIELD · 声场"
+                      checked={panels.field}
+                      onChange={(v) => setPanelVisible("field", v)}
+                    />
+                    {panels.field ? (
+                      <SettingToggle
+                        indent
+                        label="相关度表（ρ）"
+                        checked={fieldShowCorrelation}
+                        onChange={settings.setFieldShowCorrelation}
+                      />
+                    ) : null}
+                  </div>
+                  <div>
+                    <SettingToggle
+                      label="SPECTRUM · 频谱"
+                      checked={panels.spectrum}
+                      onChange={(v) => setPanelVisible("spectrum", v)}
+                    />
+                    {panels.spectrum ? (
+                      <SettingToggle
+                        indent
+                        label="峰值保持虚线"
+                        checked={spectrumShowPeakHold}
+                        onChange={settings.setSpectrumShowPeakHold}
+                      />
+                    ) : null}
+                  </div>
+                  <SettingToggle
+                    label="SPECTROGRAM · 频谱瀑布"
+                    checked={panels.spectrogram}
+                    onChange={(v) => setPanelVisible("spectrogram", v)}
+                  />
+                  <div>
+                    <SettingToggle
+                      label="OSCILLOSCOPE · 示波器"
+                      checked={panels.scope}
+                      onChange={(v) => setPanelVisible("scope", v)}
+                    />
+                    {panels.scope ? (
+                      <>
+                        <SettingToggle
+                          indent
+                          label="触发对齐（锁相稳定波形）"
+                          checked={scopeTrigger}
+                          onChange={settings.setScopeTrigger}
+                        />
+                        <SettingToggle
+                          indent
+                          label="L/R 分离显示"
+                          checked={scopeSplit}
+                          onChange={settings.setScopeSplit}
+                        />
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="mt-3 border-t-[1.5px] border-line pt-2.5">
+                  <p className="mb-1.5 font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
+                    RENDER QUALITY · 声场画质
+                  </p>
+                  <div className="grid grid-cols-4 gap-1">
+                    {([
+                      ["auto", "自动"],
+                      ["high", "高"],
+                      ["balanced", "均衡"],
+                      ["eco", "节能"],
+                    ] as Array<[FieldQualityMode, string]>).map(([modeKey, label]) => (
+                      <ModeTab
+                        key={modeKey}
+                        active={fieldQualityMode === modeKey}
+                        label={label}
+                        onClick={() => settings.setFieldQualityMode(modeKey)}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={settings.resetAnalysisSettings}
+                  className="mt-3 w-full border-[1.5px] border-line px-2 py-1 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
+                >
+                  恢复默认设置
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
-      </div>
+      </header>
 
       {visibleCount === 0 ? (
         <div className="flex min-h-0 flex-1 items-center justify-center border-[1.5px] border-dashed border-line">
@@ -1007,335 +937,301 @@ export function AnalysisPage() {
           onRequestCancel={cancelLayoutEdit}
         />
       ) : (
-        <div
-          style={customPlace ? CUSTOM_GRID_CONTAINER : layout?.container}
-          className={cn(
-            "min-h-0 flex-1",
-            !wide && "flex flex-col gap-3 overflow-y-auto pr-1"
-          )}
-        >
-          {/* 左列：响度（自适应高度）+ 电平表（吃掉剩余高度） */}
-          {panels.loudness || panels.levels ? (
-            <div
-              style={
-                splitLeftCol
-                  ? { display: "contents" }
-                  : (layout?.leftCol ?? undefined)
-              }
-              className={
-                splitLeftCol
-                  ? undefined
-                  : cn("flex flex-col gap-3", wide ? "min-h-0" : "shrink-0")
-              }
-            >
-              {panels.loudness ? (
-                <Panel
-                  no="NO.01"
-                  title="LOUDNESS · 响度"
-                  metaRef={loudMeta}
-                  style={splitLeftCol ? placeFor("loudness") : undefined}
-                  className={splitLeftCol && wide ? "min-h-0" : "shrink-0"}
-                >
-                  <div className="grid grid-cols-3 items-end gap-2 border-b-[1.5px] border-line pb-2.5 pt-1 text-center">
-                    <div>
-                      <span className="block font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
-                        SHORT TERM 短期
-                      </span>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div
+            style={wide ? GRID_CONTAINER : undefined}
+            className={wide ? "h-full min-h-[444px]" : "flex flex-col gap-3 pr-1"}
+          >
+            {panels.loudness ? (
+              <Panel
+                no={numberFor("loudness")}
+                title="LOUDNESS · 响度"
+                metaRef={loudMeta}
+                style={placeFor("loudness")}
+                help="积分仅累计本次页面内响度仪表开启时的播放片段。切换曲目后重新累计。"
+                className={cn("overflow-y-auto", compactLoudness && "[&>header>span:last-child]:hidden")}
+              >
+                <div className="grid grid-cols-3 gap-1 whitespace-nowrap border-b border-line pb-1.5 text-center font-tw font-bold text-ink3">
+                  {([
+                    ["loudS", "SHORT TERM", "短期", "LUFS · 3S"],
+                    ["loudI", "INTEGRATED", "整体", "LUFS"],
+                    ["loudM", "MOMENTARY", "瞬时", "LUFS · 400MS"],
+                  ] as const).map(([key, label, name, unit]) => (
+                    <div key={key} className="flex flex-col items-center">
+                      <span className={cn("text-[9px]", !compactLoudness && "tracking-[1px]")}>{label}</span>
+                      <span className="text-[11px] leading-tight text-ink2">{name}</span>
                       <span
-                        ref={setReadout("loudS")}
-                        className="font-tw text-[clamp(21px,1.4vw,27px)] font-bold leading-tight text-ink [font-variant-numeric:tabular-nums]"
-                      >
-                        --.-
-                      </span>
-                      <span className="block font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
-                        LUFS · 3S
-                      </span>
+                        ref={setReadout(key)}
+                        className={cn(
+                          "flex h-[clamp(32px,2.5vw,44px)] items-center leading-none tabular-nums",
+                          key === "loudI" ? "text-[clamp(29px,2vw,40px)] text-stamp" : "text-[clamp(21px,1.4vw,27px)] text-ink"
+                        )}
+                      >--.-</span>
+                      <span className="text-[9px] tracking-wider">{unit}</span>
                     </div>
-                    <div>
-                      <span className="block font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
-                        INTEGRATED 整体
-                      </span>
-                      <span
-                        ref={setReadout("loudI")}
-                        className="font-tw text-[clamp(29px,2vw,40px)] font-bold leading-tight text-stamp [font-variant-numeric:tabular-nums]"
+                  ))}
+                </div>
+                <div className={cn(
+                  "flex items-center justify-between gap-1 whitespace-nowrap py-1.5 font-tw text-ink2",
+                  compactLoudness ? "text-[8px]" : "text-[10px]"
+                )}>
+                  <span>
+                    LRA <b ref={setReadout("loudLra")} className="text-ink">-.-</b> LU
+                  </span>
+                  <span>
+                    TRUE PEAK{" "}
+                    <b ref={setReadout("loudTp")} className="text-ink">--.-</b> dBTP≈
+                  </span>
+                  <span
+                    ref={setReadout("overFlag")}
+                    className="border-[1.5px] border-line px-1.5 py-0.5 font-tw text-[9px] font-bold tracking-[2px] text-ink3 transition-colors"
+                  >
+                    OVER
+                  </span>
+                </div>
+                {loudnessShowDeviation ? (
+                  <div className={cn(
+                    "flex items-center border-t border-line pt-1",
+                    compactLoudness ? "flex-wrap gap-1" : "gap-3"
+                  )}>
+                    <label className="flex shrink-0 flex-col gap-0.5 font-tw text-[9px] font-bold tracking-[1px] text-ink3">
+                      TARGET 目标
+                      <select
+                        value={loudnessTarget}
+                        onChange={(event) =>
+                          settings.setLoudnessTarget(Number(event.target.value))
+                        }
+                        className="h-6 cursor-pointer border-[1.5px] border-line bg-card px-1.5 font-tw text-[11px] font-bold text-ink2 outline-none transition-colors hover:border-ink focus:border-ink"
+                        aria-label="响度目标"
                       >
-                        --.-
-                      </span>
-                      <span className="block font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
-                        LUFS
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
-                        MOMENTARY 瞬时
-                      </span>
-                      <span
-                        ref={setReadout("loudM")}
-                        className="font-tw text-[clamp(21px,1.4vw,27px)] font-bold leading-tight text-ink [font-variant-numeric:tabular-nums]"
-                      >
-                        --.-
-                      </span>
-                      <span className="block font-tw text-[9px] font-bold tracking-[1.5px] text-ink3">
-                        LUFS · 400MS
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 font-tw text-[11px] text-ink2">
-                    <span>
-                      LRA <b ref={setReadout("loudLra")} className="text-ink">-.-</b> LU
-                    </span>
-                    <span>
-                      TRUE PEAK MAX{" "}
-                      <b ref={setReadout("loudTp")} className="text-ink">--.-</b> dBTP≈
-                    </span>
-                    <span
-                      ref={setReadout("overFlag")}
-                      className="border-[1.5px] border-line px-1.5 py-0.5 font-tw text-[9px] font-bold tracking-[2px] text-ink3 transition-colors"
+                        <option value={-14}>-14 · 流媒体</option>
+                        <option value={-16}>-16 · 播客</option>
+                        <option value={-23}>-23 · EBU 广播</option>
+                        <option value={-9}>-9 · 母带参考</option>
+                      </select>
+                    </label>
+                    <div
+                      ref={observeBox}
+                      className="relative h-[40px] min-w-[100px] flex-1"
                     >
-                      OVER
-                    </span>
-                  </div>
-                  {loudnessShowDeviation ? (
-                    <div className="flex items-center gap-2.5 border-t-[1.5px] border-line pt-2">
-                      <label className="flex shrink-0 items-center gap-2 font-tw text-[10px] font-bold tracking-[1px] text-ink3">
-                        TARGET 目标
-                        <select
-                          value={loudnessTarget}
-                          onChange={(event) =>
-                            settings.setLoudnessTarget(Number(event.target.value))
-                          }
-                          className="h-7 cursor-pointer border-[1.5px] border-line bg-card px-1.5 font-tw text-[11px] font-bold text-ink2 outline-none transition-colors hover:border-ink focus:border-ink"
-                          aria-label="响度目标"
-                        >
-                          <option value={-14}>-14 · 流媒体</option>
-                          <option value={-16}>-16 · 播客</option>
-                          <option value={-23}>-23 · EBU 广播</option>
-                          <option value={-9}>-9 · 母带参考</option>
-                        </select>
-                      </label>
-                      <div
-                        ref={observeBox}
-                        className="relative h-[40px] min-w-0 flex-1"
-                      >
-                        <canvas
-                          ref={loudBarCanvas}
-                          className="absolute inset-0 h-full w-full"
-                          role="img"
-                          aria-label="整体响度相对目标的偏差标尺"
-                        />
-                      </div>
+                      <canvas
+                        ref={loudBarCanvas}
+                        className="absolute inset-0 h-full w-full"
+                        role="img"
+                        aria-label="整体响度相对目标的偏差标尺"
+                      />
                     </div>
-                  ) : null}
-                </Panel>
-              ) : null}
+                  </div>
+                ) : null}
+              </Panel>
+            ) : null}
 
-              {panels.levels ? (
-                <Panel
-                  no="NO.02"
-                  title="LEVELS · 电平表"
-                  metaText={
-                    levelsMode === "vu" ? "VU · 0VU = -18 dBFS" : "dBFS · PEAK+RMS"
-                  }
-                  style={splitLeftCol ? placeFor("levels") : undefined}
-                  className={cn("flex-1", wide ? "min-h-0" : "min-h-[280px]")}
-                >
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-2 font-tw text-[10px] font-bold tracking-[1px] text-ink3">
-                    <span>
-                      PEAK{" "}
-                      <b ref={setReadout("peakL")} className="text-[13px] text-ink">--.-</b>{" "}
-                      / <b ref={setReadout("peakR")} className="text-[13px] text-ink">--.-</b>
-                    </span>
-                    <span>
-                      RMS{" "}
-                      <b ref={setReadout("rmsL")} className="text-[13px] text-ink">--.-</b>{" "}
-                      / <b ref={setReadout("rmsR")} className="text-[13px] text-ink">--.-</b>
-                    </span>
-                    <span
-                      ref={setReadout("clipFlag")}
-                      className="border-[1.5px] border-line px-1.5 py-0.5 text-[9px] tracking-[2px] text-ink3 transition-colors"
-                    >
-                      CLIP
-                    </span>
-                  </div>
-                  <div ref={observeBox} className="relative min-h-0 flex-1">
-                    <canvas
-                      ref={levelsCanvas}
-                      className="absolute inset-0 h-full w-full"
-                      role="img"
-                      aria-label={
-                        levelsMode === "vu"
-                          ? "左右声道模拟 VU 表盘，0 VU 对应 -18 dBFS"
-                          : "左右声道峰值与均方根电平行，红区为 -6 dBFS 以上"
-                      }
+            {panels.levels ? (
+              <Panel
+                no={numberFor("levels")}
+                title="LEVELS · 电平表"
+                metaText={
+                  levelsMode === "vu" ? "VU · 0VU = -18 dBFS" : "dBFS · PEAK+RMS"
+                }
+                style={placeFor("levels")}
+                className={cn(!wide && narrowPanel)}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1 pb-1 font-tw text-[10px] font-bold text-ink3">
+                  <span>
+                    PEAK{" "}
+                    <b ref={setReadout("peakL")} className="text-[12px] text-ink">--.-</b>{" "}
+                    / <b ref={setReadout("peakR")} className="text-[12px] text-ink">--.-</b>
+                  </span>
+                  <span>
+                    RMS{" "}
+                    <b ref={setReadout("rmsL")} className="text-[12px] text-ink">--.-</b>{" "}
+                    / <b ref={setReadout("rmsR")} className="text-[12px] text-ink">--.-</b>
+                  </span>
+                  <span
+                    ref={setReadout("clipFlag")}
+                    className="border-[1.5px] border-line px-1.5 py-0.5 text-[9px] tracking-[2px] text-ink3 transition-colors"
+                  >
+                    CLIP
+                  </span>
+                </div>
+                <div ref={observeBox} className="relative min-h-0 flex-1">
+                  <canvas
+                    ref={levelsCanvas}
+                    className="absolute inset-0 h-full w-full"
+                    role="img"
+                    aria-label={
+                      levelsMode === "vu"
+                        ? "左右声道模拟 VU 表盘，0 VU 对应 -18 dBFS"
+                        : "左右声道峰值与均方根电平行，红区为 -6 dBFS 以上"
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <div className="flex gap-1.5">
+                    <ModeTab
+                      active={levelsMode === "bar"}
+                      label="BAR"
+                      onClick={() => settings.setLevelsMode("bar")}
+                    />
+                    <ModeTab
+                      active={levelsMode === "vu"}
+                      label="VU"
+                      onClick={() => settings.setLevelsMode("vu")}
                     />
                   </div>
-                  <div className="flex items-center justify-between gap-2 pt-2">
-                    <div className="flex gap-1.5">
-                      <ModeTab
-                        active={levelsMode === "bar"}
-                        label="BAR"
-                        onClick={() => settings.setLevelsMode("bar")}
-                      />
-                      <ModeTab
-                        active={levelsMode === "vu"}
-                        label="VU"
-                        onClick={() => settings.setLevelsMode("vu")}
-                      />
-                    </div>
-                    <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
-                      {levelsMode === "vu"
-                        ? "300MS 表针弹道 · 超 0VU 亮灯"
-                        : "PEAK / RMS 分行 · 保持 1.4S"}
-                    </span>
+                  <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
+                    {levelsMode === "vu"
+                      ? "300MS 表针弹道 · 超 0VU 亮灯"
+                      : "PEAK / RMS 分行 · 保持 1.4S"}
+                  </span>
+                </div>
+              </Panel>
+            ) : null}
+
+            {/* 声场（近方形，极坐标不变形） */}
+            {panels.field ? (
+              <Panel
+                no={numberFor("field")}
+                title="SOUND FIELD · 声场"
+                metaRef={fieldMeta}
+                style={placeFor("field")}
+                className={cn(!wide && narrowPanel)}
+              >
+                <div ref={observeBox} className="relative min-h-0 flex-1">
+                  <canvas ref={fieldBackgroundCanvas} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" />
+                  <canvas
+                    ref={fieldCanvas}
+                    className="absolute inset-0 h-full w-full"
+                    role="img"
+                    aria-label="立体声声场散点与相关度表"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <div className="flex gap-1.5">
+                    <ModeTab
+                      active={fieldMode === "polar"}
+                      label="POLAR"
+                      onClick={() => settings.setFieldMode("polar")}
+                    />
+                    <ModeTab
+                      active={fieldMode === "lissajous"}
+                      label="LISSAJOUS"
+                      onClick={() => settings.setFieldMode("lissajous")}
+                    />
                   </div>
-                </Panel>
-              ) : null}
-            </div>
-          ) : null}
+                  <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
+                    ρ&gt;0 同相 · ρ&lt;0 反相
+                  </span>
+                </div>
+              </Panel>
+            ) : null}
 
-          {/* 声场（近方形，极坐标不变形） */}
-          {panels.field ? (
-            <Panel
-              no="NO.03"
-              title="SOUND FIELD · 声场"
-              metaRef={fieldMeta}
-              style={placeFor("field")}
-              className={cn(!wide && narrowPanel)}
-            >
-              <div ref={observeBox} className="relative min-h-0 flex-1">
-                <canvas ref={fieldBackgroundCanvas} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" />
-                <canvas
-                  ref={fieldCanvas}
-                  className="absolute inset-0 h-full w-full"
-                  role="img"
-                  aria-label="立体声声场散点与相关度表"
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-2">
-                <div className="flex gap-1.5">
-                  <ModeTab
-                    active={fieldMode === "polar"}
-                    label="POLAR"
-                    onClick={() => settings.setFieldMode("polar")}
-                  />
-                  <ModeTab
-                    active={fieldMode === "lissajous"}
-                    label="LISSAJOUS"
-                    onClick={() => settings.setFieldMode("lissajous")}
+            {/* 频谱：右区首位大幅面 */}
+            {panels.spectrum ? (
+              <Panel
+                no={numberFor("spectrum")}
+                title="SPECTRUM · 频谱"
+                metaRef={spectrumMeta}
+                style={placeFor("spectrum")}
+                className={cn(!wide && "min-h-[300px] shrink-0")}
+              >
+                <div ref={observeBox} className="relative min-h-0 flex-1">
+                  <canvas
+                    ref={spectrumCanvas}
+                    className="absolute inset-0 h-full w-full cursor-crosshair"
+                    role="img"
+                    aria-label="实时频谱曲线，对数频轴 20Hz 至 20kHz，含峰值保持虚线"
+                    tabIndex={0}
+                    onFocus={() => { cursorBinRef.current ??= 0; wakeLoopRef.current?.(true); }}
+                    onBlur={() => { cursorBinRef.current = null; wakeLoopRef.current?.(true); }}
+                    onKeyDown={(event) => {
+                      const step = event.shiftKey ? 10 : 1;
+                      const current = cursorBinRef.current ?? 0;
+                      const next = event.key === "Home" ? 0 : event.key === "End" ? ANALYSIS_BIN_COUNT - 1
+                        : event.key === "ArrowLeft" ? current - step : event.key === "ArrowRight" ? current + step : null;
+                      if (next === null) return;
+                      event.preventDefault();
+                      cursorBinRef.current = Math.max(0, Math.min(ANALYSIS_BIN_COUNT - 1, next));
+                      wakeLoopRef.current?.(true);
+                    }}
+                    onMouseMove={(event) => {
+                      const geometry = spectrumGeomRef.current;
+                      if (!geometry) return;
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      cursorBinRef.current = spectrumBinFromX(
+                        event.clientX - rect.left,
+                        geometry,
+                        ANALYSIS_BIN_COUNT
+                      );
+                      wakeLoopRef.current?.(true);
+                    }}
+                    onMouseLeave={() => {
+                      cursorBinRef.current = null;
+                      wakeLoopRef.current?.(true);
+                    }}
                   />
                 </div>
-                <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
-                  ρ&gt;0 同相 · ρ&lt;0 反相
-                </span>
-              </div>
-            </Panel>
-          ) : null}
+              </Panel>
+            ) : null}
 
-          {/* 频谱：右区首位大幅面 */}
-          {panels.spectrum ? (
-            <Panel
-              no="NO.04"
-              title="SPECTRUM · 频谱"
-              metaRef={spectrumMeta}
-              style={placeFor("spectrum")}
-              className={cn(!wide && "min-h-[300px] shrink-0")}
-            >
-              <div ref={observeBox} className="relative min-h-0 flex-1">
-                <canvas
-                  ref={spectrumCanvas}
-                  className="absolute inset-0 h-full w-full cursor-crosshair"
-                  role="img"
-                  aria-label="实时频谱曲线，对数频轴 20Hz 至 20kHz，含峰值保持虚线"
-                  tabIndex={0}
-                  onFocus={() => { cursorBinRef.current ??= 0; wakeLoopRef.current?.(true); }}
-                  onBlur={() => { cursorBinRef.current = null; wakeLoopRef.current?.(true); }}
-                  onKeyDown={(event) => {
-                    const step = event.shiftKey ? 10 : 1;
-                    const current = cursorBinRef.current ?? 0;
-                    const next = event.key === "Home" ? 0 : event.key === "End" ? ANALYSIS_BIN_COUNT - 1
-                      : event.key === "ArrowLeft" ? current - step : event.key === "ArrowRight" ? current + step : null;
-                    if (next === null) return;
-                    event.preventDefault();
-                    cursorBinRef.current = Math.max(0, Math.min(ANALYSIS_BIN_COUNT - 1, next));
-                    wakeLoopRef.current?.(true);
-                  }}
-                  onMouseMove={(event) => {
-                    const geometry = spectrumGeomRef.current;
-                    if (!geometry) return;
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    cursorBinRef.current = spectrumBinFromX(
-                      event.clientX - rect.left,
-                      geometry,
-                      ANALYSIS_BIN_COUNT
-                    );
-                    wakeLoopRef.current?.(true);
-                  }}
-                  onMouseLeave={() => {
-                    cursorBinRef.current = null;
-                    wakeLoopRef.current?.(true);
-                  }}
-                />
-              </div>
-            </Panel>
-          ) : null}
-
-          {/* 示波器：时间域波形（宽屏为扁长条） */}
-          {panels.scope ? (
-            <Panel
-              no="NO.06"
-              title="OSCILLOSCOPE · 示波器"
-              metaText={scopeTrigger ? "≈21MS 窗 · 锁相" : "≈43MS 窗 · 走带"}
-              style={placeFor("scope")}
-              className={cn(!wide && "min-h-[220px] shrink-0")}
-            >
-              <div ref={observeBox} className="relative min-h-0 flex-1">
-                <canvas
-                  ref={scopeCanvas}
-                  className="absolute inset-0 h-full w-full"
-                  role="img"
-                  aria-label="时间域波形示波器：左声道墨色、右声道印章红"
-                />
-              </div>
-            </Panel>
-          ) : null}
-
-          {/* 频谱瀑布 */}
-          {panels.spectrogram ? (
-            <Panel
-              no="NO.05"
-              title="SPECTROGRAM · 频谱瀑布"
-              style={placeFor("spectrogram")}
-              className={cn(!wide && narrowPanel)}
-            >
-              <div ref={observeBox} className="relative min-h-0 flex-1">
-                <canvas
-                  ref={cascadeCanvas}
-                  className="absolute inset-0 h-full w-full"
-                  role="img"
-                  aria-label="频谱瀑布：山脊模式为逐帧频谱线堆叠，热图模式为时间-频率能量色图"
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-2">
-                <div className="flex gap-1.5">
-                  <ModeTab
-                    active={spectrogramMode === "ridge"}
-                    label="RIDGE"
-                    onClick={() => settings.setSpectrogramMode("ridge")}
-                  />
-                  <ModeTab
-                    active={spectrogramMode === "heat"}
-                    label="HEAT"
-                    onClick={() => settings.setSpectrogramMode("heat")}
+            {/* 示波器：时间域波形 */}
+            {panels.scope ? (
+              <Panel
+                no={numberFor("scope")}
+                title="OSCILLOSCOPE · 示波器"
+                metaText={scopeTrigger ? "≈21MS 窗 · 锁相" : "≈43MS 窗 · 走带"}
+                style={placeFor("scope")}
+                className={cn(!wide && "min-h-[220px] shrink-0")}
+              >
+                <div ref={observeBox} className="relative min-h-0 flex-1">
+                  <canvas
+                    ref={scopeCanvas}
+                    className="absolute inset-0 h-full w-full"
+                    role="img"
+                    aria-label="时间域波形示波器：左声道墨色、右声道印章红"
                   />
                 </div>
-                <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
-                  {spectrogramMode === "ridge"
-                    ? `窗口 ≈${HISTORY_WINDOW_SEC.toFixed(1)}S · ${HISTORY_ROWS} 帧 × ${ANALYSIS_BIN_COUNT} 频点`
-                    : "色带：纸 → 浅褐 → 棕 → 印章红 → 墨"}
-                </span>
-              </div>
-            </Panel>
-          ) : null}
+              </Panel>
+            ) : null}
+
+            {/* 频谱瀑布 */}
+            {panels.spectrogram ? (
+              <Panel
+                no={numberFor("spectrogram")}
+                title="SPECTROGRAM · 频谱瀑布"
+                style={placeFor("spectrogram")}
+                className={cn(!wide && narrowPanel)}
+              >
+                <div ref={observeBox} className="relative min-h-0 flex-1">
+                  <canvas
+                    ref={cascadeCanvas}
+                    className="absolute inset-0 h-full w-full"
+                    role="img"
+                    aria-label="频谱瀑布：山脊模式为逐帧频谱线堆叠，热图模式为时间-频率能量色图"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <div className="flex gap-1.5">
+                    <ModeTab
+                      active={spectrogramMode === "ridge"}
+                      label="RIDGE"
+                      onClick={() => settings.setSpectrogramMode("ridge")}
+                    />
+                    <ModeTab
+                      active={spectrogramMode === "heat"}
+                      label="HEAT"
+                      onClick={() => settings.setSpectrogramMode("heat")}
+                    />
+                  </div>
+                  <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
+                    {spectrogramMode === "ridge"
+                      ? `窗口 ≈${HISTORY_WINDOW_SEC.toFixed(1)}S · ${HISTORY_ROWS} 帧 × ${ANALYSIS_BIN_COUNT} 频点`
+                      : "色带：纸 → 浅褐 → 棕 → 印章红 → 墨"}
+                  </span>
+                </div>
+              </Panel>
+            ) : null}
+          </div>
         </div>
       )}
     </div>

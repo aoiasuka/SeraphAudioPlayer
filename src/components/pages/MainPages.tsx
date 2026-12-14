@@ -18,7 +18,7 @@ interface PageCopy {
   description: string;
 }
 
-const copy: Record<LibraryView, PageCopy> = {
+const copy: Record<Exclude<LibraryView, "analysis">, PageCopy> = {
   local: {
     title: "本地音乐",
     kicker: "Local Library",
@@ -59,14 +59,9 @@ const copy: Record<LibraryView, PageCopy> = {
     kicker: "Equalizer",
     description: "参数均衡 + crossfeed；支持 AutoEq / EqualizerAPO 预设导入。",
   },
-  analysis: {
-    title: "声学分析",
-    kicker: "Analysis Suite",
-    description: "响度 EBU R128 / 电平·VU / 声场 / 频谱 / 瀑布 / 示波器六仪表，实时分析当前播放。",
-  },
 };
 
-function PageHeader({ view }: { view: LibraryView }) {
+function PageHeader({ view }: { view: Exclude<LibraryView, "analysis"> }) {
   const meta = copy[view];
 
   return (
@@ -136,8 +131,10 @@ export function MainPages() {
   const activeView = usePlayerStore((s) => s.activeView);
 
   return (
-    <main className="flex-1 min-w-0 min-h-0 flex flex-col gap-4 p-[clamp(18px,2.5vw,34px)] overflow-hidden z-10">
-      <PageHeader view={activeView} />
+    <main className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden z-10 ${
+      activeView === "analysis" ? "gap-3 px-[clamp(14px,1.5vw,28px)] py-3" : "gap-4 p-[clamp(18px,2.5vw,34px)]"
+    }`}>
+      {activeView !== "analysis" && <PageHeader view={activeView} />}
       <section className="min-h-0 flex-1 overflow-hidden">
         <div key={activeView} className="h-full w-full animate-page-transition flex flex-col min-h-0">
           <Suspense fallback={<div role="status" className="p-6 font-tw text-sm text-ink3">正在加载页面…</div>}>

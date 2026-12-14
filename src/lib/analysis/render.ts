@@ -177,7 +177,7 @@ export function traceSmoothPath(
 }
 
 // ============================================================
-// No.01 响度：目标偏差标尺
+// 响度：目标偏差标尺
 // ============================================================
 export function drawLoudnessDeviationBar(
   ctx: CanvasRenderingContext2D,
@@ -203,7 +203,7 @@ export function drawLoudnessDeviationBar(
     ctx.moveTo(x, mid - 8);
     ctx.lineTo(x, mid + 8);
     ctx.stroke();
-    ctx.fillText(lu > 0 ? `+${lu}` : `${lu}`, x, h - 2);
+    if (Math.abs(lu) !== 6) ctx.fillText(lu > 0 ? `+${lu}` : `${lu}`, x, h - 2);
   }
   ctx.strokeStyle = hexAlpha(colors.ink3, 0.7);
   ctx.beginPath();
@@ -243,7 +243,7 @@ export function drawLoudnessDeviationBar(
 }
 
 // ============================================================
-// No.02 电平表（分行条表 / 模拟 VU 表）
+// 电平表（分行条表 / 模拟 VU 表）
 // ============================================================
 const LEVEL_SCALE = [0, -3, -6, -9, -12, -18, -24, -30, -40, -50, -60];
 const LEVEL_LABELED = new Set([0, -6, -12, -24, -40, -60]);
@@ -548,13 +548,14 @@ export function drawVuMeter(
 }
 
 // ============================================================
-// No.03 声场（极坐标 / 李萨如 + 相关度）
+// 声场（极坐标 / 李萨如 + 相关度）
 // ============================================================
 export type SoundFieldMode = "polar" | "lissajous";
 const TRAIL_ALPHA = [0.8, 0.5, 0.34, 0.22, 0.14, 0.08];
 const PAGE_TRAIL_DECAY_BASE = 0.65;
 const PAGE_TRAIL_INTERVAL_MS = 1000 / 30;
 const PAGE_TRAIL_MIN_ALPHA = 0.02;
+const CORRELATION_HEIGHT = 24;
 
 export interface SoundFieldRenderOptions {
   cache?: ScatterFrameCache;
@@ -574,7 +575,7 @@ function drawSoundFieldBg(
   mode: SoundFieldMode,
   showCorrelation: boolean
 ) {
-  const corrH = showCorrelation ? 34 : 0;
+  const corrH = showCorrelation ? CORRELATION_HEIGHT : 0;
   const mainH = h - corrH;
   if (mainH < 40) return;
 
@@ -661,7 +662,7 @@ function drawSoundFieldBg(
   }
 
   if (!showCorrelation) return;
-  const y0 = h - corrH + 8;
+  const y0 = h - corrH + 4;
   const bx0 = 86;
   const bx1 = w - 56;
   if (bx1 <= bx0) return;
@@ -701,7 +702,7 @@ function drawSoundFieldPoints(
   highlightPeakEdge: boolean,
   dedup?: { map: Uint16Array; token: number; backingW: number; backingH: number }
 ) {
-  const corrH = showCorrelation ? 34 : 0;
+  const corrH = showCorrelation ? CORRELATION_HEIGHT : 0;
   const mainH = h - corrH;
   if (mainH < 40 || pts.length < 2) return;
   const totalPairs = pts.length >> 1;
@@ -782,7 +783,7 @@ export function drawSoundField(
   options: SoundFieldRenderOptions = {}
 ) {
   ctx.clearRect(0, 0, w, h);
-  const corrH = showCorrelation ? 34 : 0;
+  const corrH = showCorrelation ? CORRELATION_HEIGHT : 0;
   const mainH = h - corrH;
   if (mainH < 40) return;
 
@@ -934,7 +935,7 @@ export function drawSoundField(
   // 相关度动态指示条与数值
   if (!showCorrelation) return;
   const corr = view.stereo.corr;
-  const y0 = h - corrH + 8;
+  const y0 = h - corrH + 4;
   const bx0 = 86;
   const bx1 = w - 56;
   if (bx1 <= bx0) return;
@@ -955,11 +956,21 @@ export function drawSoundField(
 }
 
 // ============================================================
-// No.04 频谱
+// 频谱
 // ============================================================
 const SPECTRUM_MINOR = [30, 40, 60, 80, 150, 300, 400, 600, 800, 1500, 3000, 4000, 6000, 8000, 15000];
-const SPECTRUM_MAJOR = [100, 1000, 10000];
-const SPECTRUM_LABELS = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
+const SPECTRUM_MAJOR = [50, 100, 1000, 10000, 20000];
+const frequencyAxis = (width: number) => ({ x0: 6, x1: width - 36 });
+
+function drawFrequencyLabels(ctx: CanvasRenderingContext2D, width: number, height: number, colors: ArchiveColors) {
+  const { x0, x1 } = frequencyAxis(width);
+  ctx.font = TW9;
+  ctx.textAlign = "center";
+  ctx.fillStyle = colors.ink2;
+  for (const freq of SPECTRUM_MAJOR) {
+    ctx.fillText(formatFreq(freq), freqToX(Math.log10(freq), x0, x1), height - 4);
+  }
+}
 
 export interface SpectrumGeometry {
   x0: number;
@@ -1018,12 +1029,7 @@ function drawSpectrumChartBg(
       ctx.fillText(String(db), x1 + 4, y + 3);
     }
   }
-  ctx.textAlign = "center";
-  ctx.fillStyle = colors.ink2;
-  const labels = w < 520 ? SPECTRUM_MAJOR : SPECTRUM_LABELS;
-  for (const freq of labels) {
-    ctx.fillText(formatFreq(freq), freqToX(Math.log10(freq), x0, x1), h - 5);
-  }
+  drawFrequencyLabels(ctx, w, h, colors);
 }
 
 export function drawSpectrumChart(
@@ -1037,8 +1043,7 @@ export function drawSpectrumChart(
   bgCacheRef?: { current: StaticLayerCache | undefined }
 ): SpectrumGeometry {
   ctx.clearRect(0, 0, w, h);
-  const x0 = 6;
-  const x1 = w - 30;
+  const { x0, x1 } = frequencyAxis(w);
   const y0 = 6;
   const y1 = h - 17;
   const dbY = (db: number) =>
@@ -1131,7 +1136,7 @@ export function spectrumBinFromX(
 }
 
 // ============================================================
-// No.05 频谱瀑布（山脊 / 热图）
+// 频谱瀑布（山脊 / 热图）
 // ============================================================
 export type SpectrogramMode = "ridge" | "heat";
 
@@ -1187,14 +1192,18 @@ export function drawSpectrogram(
   const rows = HISTORY_ROWS;
   const count = view.spectrumDb.length;
 
+  const { x0, x1 } = frequencyAxis(w);
+  const y0 = 4;
+  const y1 = h - 17;
+  if (x1 <= x0 || y1 <= y0) return;
+
   if (mode === "ridge") {
-    const topY = 16;
-    const botY = h - 24;
+    const topY = Math.max(8, h * 0.12);
+    const botY = y1;
     for (let k = 0; k < rows; k += 1) {
       const row = view.history[(view.historyHead + 1 + k) % rows]!;
       const depth = k / (rows - 1);
-      const xL = lerp(w * 0.16, w * 0.05, depth);
-      const xR = lerp(w * 0.84, w * 0.95, depth);
+      // 深度只改变振幅、线宽与明暗，所有历史帧沿同一对数频轴绘制。
       const base = lerp(topY, botY, depth);
       const amp = lerp(0.11, 0.24, depth) * h;
       for (let i = 0; i < count; i += 1) {
@@ -1202,13 +1211,13 @@ export function drawSpectrogram(
         ridgeVs[i] = v;
         ridgeYs[i] = base - v * amp;
       }
-      const rx = (i: number) => lerp(xL, xR, i / (count - 1));
+      const rx = (i: number) => lerp(x0, x1, i / (count - 1));
       const ry = (i: number) => ridgeYs[i]!;
       // 遮挡填充（样条平滑，与墨线同轨）
       ctx.beginPath();
-      ctx.moveTo(xL, base);
+      ctx.moveTo(x0, base);
       traceSmoothPath(ctx, rx, ry, count, true);
-      ctx.lineTo(xR, base);
+      ctx.lineTo(x1, base);
       ctx.closePath();
       ctx.fillStyle = colors.card;
       ctx.fill();
@@ -1242,28 +1251,7 @@ export function drawSpectrogram(
         }
       }
     }
-    ctx.font = TW9;
-    ctx.textAlign = "center";
-    ctx.fillStyle = colors.ink2;
-    for (const freq of SPECTRUM_MAJOR) {
-      const x = freqToX(Math.log10(freq), w * 0.05, w * 0.95);
-      ctx.fillText(formatFreq(freq), x, h - 8);
-      ctx.strokeStyle = colors.line;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x, botY);
-      ctx.lineTo(x, botY + 4);
-      ctx.stroke();
-    }
-    ctx.textAlign = "left";
-    ctx.fillStyle = colors.ink3;
-    ctx.fillText("PAST ↑", 6, topY + 2);
   } else {
-    const x0 = 8;
-    const x1 = w - 44;
-    const y0 = 8;
-    const y1 = h - 22;
-    if (x1 <= x0 || y1 <= y0) return;
     const offCtx = heatCanvas.getContext("2d");
     if (!offCtx) return;
     if (heatCanvas.width !== count || heatCanvas.height !== rows) {
@@ -1288,31 +1276,31 @@ export function drawSpectrogram(
     offCtx.putImageData(image, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(heatCanvas, x0, y0, x1 - x0, y1 - y0);
+    // 首尾频点的像素中心与折线端点对齐。
+    ctx.drawImage(heatCanvas, 0.5, 0, count - 1, rows, x0, y0, x1 - x0, y1 - y0);
     ctx.strokeStyle = colors.ink;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.font = TW9;
-    ctx.textAlign = "center";
-    ctx.fillStyle = colors.ink2;
-    for (const freq of SPECTRUM_MAJOR) {
-      const x = freqToX(Math.log10(freq), x0, x1);
-      ctx.fillText(formatFreq(freq), x, h - 8);
-      ctx.strokeStyle = hexAlpha(colors.ink, 0.5);
-      ctx.beginPath();
-      ctx.moveTo(x, y1);
-      ctx.lineTo(x, y1 + 4);
-      ctx.stroke();
-    }
-    ctx.textAlign = "left";
-    ctx.fillStyle = colors.ink3;
-    ctx.fillText("NOW", x1 + 6, y1 - 2);
-    ctx.fillText(`-${HISTORY_WINDOW_SEC.toFixed(1)}S`, x1 + 6, y0 + 9);
   }
+
+  ctx.strokeStyle = hexAlpha(colors.ink3, 0.45);
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  for (const freq of SPECTRUM_MAJOR) {
+    const x = freqToX(Math.log10(freq), x0, x1);
+    ctx.moveTo(x, y0);
+    ctx.lineTo(x, y1 + 3);
+  }
+  ctx.stroke();
+  drawFrequencyLabels(ctx, w, h, colors);
+  ctx.textAlign = "left";
+  ctx.fillStyle = colors.ink3;
+  ctx.fillText("NOW", x1 + 5, y1 - 2);
+  ctx.fillText(`-${HISTORY_WINDOW_SEC.toFixed(1)}S`, x1 + 5, y0 + 8);
 }
 
 // ============================================================
-// No.06 示波器（时间域波形）
+// 示波器（时间域波形）
 // ============================================================
 export interface OscilloscopeOptions {
   /** L/R 上下分离显示（false = 叠加） */

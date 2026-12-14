@@ -41,10 +41,21 @@ describe("AnalysisPage (v0.4.6+)", () => {
     expect(screen.getByText("SOUND FIELD · 声场")).toBeInTheDocument();
     expect(screen.getByText("SPECTRUM · 频谱")).toBeInTheDocument();
     expect(screen.getByText("SPECTROGRAM · 频谱瀑布")).toBeInTheDocument();
-    expect(screen.getByText("OSCILLOSCOPE · 示波器")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "OSCILLOSCOPE · 示波器" })).toBeInTheDocument();
     // 档案编号
     expect(screen.getByText("NO.01")).toBeInTheDocument();
     expect(screen.getByText("NO.06")).toBeInTheDocument();
+  });
+
+  it("合并页头并随可见仪表连续编号", () => {
+    render(<AnalysisPage />);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("声学分析");
+    expect(screen.getByRole("button", { name: "响度积分说明" })).toHaveAccessibleDescription(/积分仅累计/);
+    expect(screen.getByRole("heading", { name: "OSCILLOSCOPE · 示波器" }).parentElement).toHaveTextContent("NO.05");
+    fireEvent.click(screen.getByRole("button", { name: /PANELS/ }));
+    fireEvent.click(screen.getByLabelText(/SPECTROGRAM/));
+    expect(screen.queryByText("NO.06")).toBeNull();
+    expect(screen.getByRole("heading", { name: "OSCILLOSCOPE · 示波器" }).parentElement).toHaveTextContent("NO.04");
   });
 
   it("声场与瀑布的模式切换更新按压态", () => {
@@ -86,15 +97,15 @@ describe("AnalysisPage (v0.4.6+)", () => {
     render(<AnalysisPage />);
 
     fireEvent.click(screen.getByRole("button", { name: /PANELS 面板设置/ }));
-    const scopeToggle = screen.getByLabelText(/NO\.06 OSCILLOSCOPE/);
+    const scopeToggle = screen.getByLabelText(/OSCILLOSCOPE/);
     fireEvent.click(scopeToggle);
 
     expect(useAnalysisSettingsStore.getState().panels.scope).toBe(false);
-    expect(screen.queryByText("OSCILLOSCOPE · 示波器")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "OSCILLOSCOPE · 示波器" })).not.toBeInTheDocument();
 
     // 恢复默认后面板回归
     fireEvent.click(screen.getByRole("button", { name: "恢复默认设置" }));
-    expect(screen.getByText("OSCILLOSCOPE · 示波器")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "OSCILLOSCOPE · 示波器" })).toBeInTheDocument();
   });
 
   it("全部面板隐藏时展示空态提示", () => {
@@ -117,17 +128,6 @@ describe("AnalysisPage (v0.4.6+)", () => {
 describe("AnalysisPage 布局编辑 (v0.4.9)", () => {
   beforeEach(() => {
     useAnalysisSettingsStore.getState().resetAnalysisSettings();
-    // 宽屏（≥1536px）才开放布局编辑
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      configurable: true,
-      value: (query: string) => ({
-        matches: true,
-        media: query,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      }),
-    });
     // jsdom 无布局：编辑器网格按 1200×900 换算（格 100×75）
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
       x: 0,
@@ -145,7 +145,6 @@ describe("AnalysisPage 布局编辑 (v0.4.9)", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
-    delete (window as { matchMedia?: unknown }).matchMedia;
   });
 
   it("宽屏点击 LAYOUT 进入图纸编辑模式", () => {
@@ -161,8 +160,8 @@ describe("AnalysisPage 布局编辑 (v0.4.9)", () => {
     render(<AnalysisPage />);
     fireEvent.click(screen.getByRole("button", { name: "LAYOUT 布局" }));
 
-    // 示波器（y4，标题约在 310px）拖到顶部 → 与频谱交换
-    const handle = screen.getByTestId("layout-handle-scope");
+    // 频谱瀑布（y4，标题约在 310px）拖到顶部 → 与频谱交换
+    const handle = screen.getByTestId("layout-handle-spectrogram");
     fireEvent.pointerDown(handle, {
       pointerId: 1,
       button: 0,
@@ -175,10 +174,12 @@ describe("AnalysisPage 布局编辑 (v0.4.9)", () => {
     fireEvent.click(screen.getByRole("button", { name: "完成 ✓" }));
     const state = useAnalysisSettingsStore.getState();
     expect(state.layoutMode).toBe("custom");
-    expect(state.customLayout!.scope).toMatchObject({ x: 3, y: 0 });
-    expect(state.customLayout!.spectrum).toMatchObject({ x: 3, y: 3 });
+    expect(state.customLayout!.spectrogram).toMatchObject({ x: 4, y: 0 });
+    expect(state.customLayout!.spectrum).toMatchObject({ x: 4, y: 4 });
+    expect(screen.getByText("SPECTROGRAM · 频谱瀑布").parentElement).toHaveTextContent("NO.02");
+    expect(screen.getByText("SPECTRUM · 频谱").parentElement).toHaveTextContent("NO.03");
     // 提交后回到仪表视图
-    expect(screen.getByText("OSCILLOSCOPE · 示波器")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "OSCILLOSCOPE · 示波器" })).toBeInTheDocument();
   });
 
   it("取消编辑不写入 store", () => {

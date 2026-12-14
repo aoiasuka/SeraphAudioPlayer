@@ -4,16 +4,13 @@ import { AudioInfoCard } from "@/components/sidebar/AudioInfoCard";
 import { SpectrumPanel } from "@/components/sidebar/SpectrumPanel";
 import { usePlayerStore } from "@/store/player";
 
-export function RightPanel() {
+export function RightPanel({ lyricsOnly }: { lyricsOnly: boolean }) {
   const hasTrack = usePlayerStore((s) => s.currentTrack() !== null);
-  const analysisMode = usePlayerStore((s) => s.activeView === "analysis");
-
   if (!hasTrack) return null;
 
-  // 声学分析全屏模式：频谱/下一首/音频信息让位给分析仪表，只保留歌词栏
-  if (analysisMode) {
+  if (lyricsOnly) {
     return (
-      <aside className="w-[clamp(240px,20vw,320px)] shrink-0 min-h-0 bg-paper2 border-l-2 border-ink flex flex-col p-[clamp(12px,1.4vw,18px)] overflow-hidden z-20">
+      <aside id="tool-lyrics" aria-label="歌词稿" className="w-[clamp(240px,20vw,320px)] shrink-0 min-h-0 bg-paper2 border-l-2 border-ink flex flex-col p-[clamp(12px,1.4vw,18px)] overflow-hidden z-20">
         <LyricsPanel />
       </aside>
     );

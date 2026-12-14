@@ -32,14 +32,14 @@ export const PANEL_MIN_SIZE: Record<AnalysisPanelId, { w: number; h: number }> =
   spectrogram: { w: 4, h: 3 },
 };
 
-/** 默认布局 = v0.4.7 三区仪表台在 12×12 下的等价映射（编辑模式「恢复默认」目标） */
+/** 频谱与瀑布各占一行，示波器与声场共享末行。 */
 export const DEFAULT_GRID_LAYOUT: GridLayout = {
-  loudness: { x: 0, y: 0, w: 3, h: 5 },
-  levels: { x: 0, y: 5, w: 3, h: 7 },
-  spectrum: { x: 3, y: 0, w: 9, h: 4 },
-  scope: { x: 3, y: 4, w: 9, h: 3 },
-  spectrogram: { x: 3, y: 7, w: 5, h: 5 },
-  field: { x: 8, y: 7, w: 4, h: 5 },
+  loudness: { x: 0, y: 0, w: 4, h: 6 },
+  levels: { x: 0, y: 6, w: 4, h: 6 },
+  spectrum: { x: 4, y: 0, w: 8, h: 4 },
+  spectrogram: { x: 4, y: 4, w: 8, h: 4 },
+  scope: { x: 4, y: 8, w: 4, h: 4 },
+  field: { x: 8, y: 8, w: 4, h: 4 },
 };
 
 export const GRID_PANEL_IDS = Object.keys(DEFAULT_GRID_LAYOUT) as AnalysisPanelId[];
@@ -59,6 +59,29 @@ export function clampRect(rect: GridRect, id: AnalysisPanelId): GridRect {
 }
 
 type RectMap = Partial<Record<AnalysisPanelId, GridRect>>;
+
+/** 自动补位时保持两个频域面板等宽，单独可见的仪表占满所在行。 */
+export function autoLayout(visible: AnalysisPanelId[]): GridLayout {
+  const layout = { ...DEFAULT_GRID_LAYOUT };
+  const shown = (id: AnalysisPanelId) => visible.includes(id);
+  const left = (["loudness", "levels"] as const).filter(shown);
+  const rows = ([["spectrum"], ["spectrogram"], ["scope", "field"]] as const)
+    .map((row) => row.filter(shown))
+    .filter((row) => row.length > 0);
+  const x = left.length === 0 ? 0 : rows.length === 0 ? GRID_COLS : 4;
+  left.forEach((id, index) => {
+    const h = GRID_ROWS / left.length;
+    layout[id] = { x: 0, y: index * h, w: x, h };
+  });
+  rows.forEach((row, index) => {
+    const h = GRID_ROWS / rows.length;
+    const w = (GRID_COLS - x) / row.length;
+    row.forEach((id, column) => {
+      layout[id] = { x: x + column * w, y: index * h, w, h };
+    });
+  });
+  return layout;
+}
 
 const byReadingOrder =
   (rects: RectMap) => (a: AnalysisPanelId, b: AnalysisPanelId) => {
@@ -192,12 +215,16 @@ export function resolveLayout(
   return rects;
 }
 
-/** 窄屏纵向堆叠顺序：按宽屏布局的 (y,x) 阅读序 */
-export function orderForNarrow(
-  layout: GridLayout,
+/** 展示、编辑和窄屏堆叠共用相同的阅读顺序。 */
+export function readingOrder(
+  layout: RectMap,
   visible: AnalysisPanelId[]
 ): AnalysisPanelId[] {
   return [...visible].sort(byReadingOrder(layout));
+}
+
+export function panelNumber(index: number) {
+  return `NO.${String(index + 1).padStart(2, "0")}`;
 }
 
 /**

@@ -40,7 +40,7 @@ export function MiniPlayer() {
   const showCover = cover !== "" && !coverFailed;
 
   return (
-    <footer className="border-t border-ink/20 bg-card px-3 py-2 xl:px-5 xl:py-3">
+    <footer className="shrink-0 border-t-4 border-double border-ink bg-[#eeeae1] px-3 py-2 xl:px-5 xl:py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           className="flex min-w-24 flex-1 items-center gap-3"

@@ -3,19 +3,21 @@ import {
   GRID_COLS,
   GRID_ROWS,
   moveItem,
+  panelNumber,
+  readingOrder,
   resizeItem,
   type GridLayout,
 } from "@/lib/analysis/gridLayout";
 import { cn } from "@/lib/utils";
 import type { AnalysisPanelId } from "@/store/analysisSettings";
 
-const PANEL_INFO: Record<AnalysisPanelId, { no: string; title: string }> = {
-  loudness: { no: "NO.01", title: "LOUDNESS" },
-  levels: { no: "NO.02", title: "LEVELS" },
-  field: { no: "NO.03", title: "SOUND FIELD" },
-  spectrum: { no: "NO.04", title: "SPECTRUM" },
-  spectrogram: { no: "NO.05", title: "SPECTROGRAM" },
-  scope: { no: "NO.06", title: "OSCILLOSCOPE" },
+const PANEL_TITLES: Record<AnalysisPanelId, string> = {
+  loudness: "LOUDNESS",
+  levels: "LEVELS",
+  field: "SOUND FIELD",
+  spectrum: "SPECTRUM",
+  spectrogram: "SPECTROGRAM",
+  scope: "OSCILLOSCOPE",
 };
 
 const DRAG_THRESHOLD_PX = 4;
@@ -187,9 +189,10 @@ export function AnalysisLayoutEditor({
         backgroundSize: `${100 / GRID_COLS}% ${100 / GRID_ROWS}%`,
       }}
     >
-      {visible.map((id) => {
+      {readingOrder(layout, visible).map((id, index) => {
         const rect = layout[id];
-        const info = PANEL_INFO[id];
+        const title = PANEL_TITLES[id];
+        const no = panelNumber(index);
         const active = dragging === id;
         return (
           <div
@@ -215,7 +218,7 @@ export function AnalysisLayoutEditor({
               data-testid={`layout-handle-${id}`}
               role="button"
               tabIndex={0}
-              aria-label={`移动 ${info.title}，使用方向键`}
+              aria-label={`移动 ${title}，使用方向键`}
               onKeyDown={adjustWithKeyboard(id, "move")}
               className={cn(
                 "flex items-center gap-2 border-b border-dashed border-line px-2 py-1",
@@ -225,10 +228,10 @@ export function AnalysisLayoutEditor({
               onPointerDown={beginDrag(id, "move")}
             >
               <span className="shrink-0 bg-ink2 px-1 font-tw text-[9px] font-bold tracking-[1.5px] text-paper">
-                {info.no}
+                {no}
               </span>
               <span className="truncate font-tw text-[10px] font-bold tracking-[1.5px] text-ink2">
-                {info.title}
+                {title}
               </span>
               <span className="ml-auto shrink-0 font-tw text-[9px] font-bold text-brown [font-variant-numeric:tabular-nums]">
                 {rect.w}×{rect.h}
@@ -236,13 +239,13 @@ export function AnalysisLayoutEditor({
             </div>
             <div className="pointer-events-none flex min-h-0 flex-1 items-center justify-center">
               <span className="font-tw text-[clamp(16px,2.4vw,40px)] font-bold tracking-[4px] text-ink3/25">
-                {info.no.slice(3)}
+                {no.slice(3)}
               </span>
             </div>
             <div
               role="button"
               tabIndex={0}
-              aria-label={`缩放 ${info.title}，使用方向键`}
+              aria-label={`缩放 ${title}，使用方向键`}
               onKeyDown={adjustWithKeyboard(id, "resize")}
               data-testid={`layout-resize-${id}`}
               className={cn(

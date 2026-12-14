@@ -1,9 +1,12 @@
-import { Disc3, Minus, Square, X } from "lucide-react";
+import { Disc3, PanelRightClose, PanelRightOpen, Minus, Square, X } from "lucide-react";
 import { NotificationHistory } from "@/components/layout/NotificationHistory";
 import { useCallback, useEffect, useState } from "react";
 import { isTauri } from "@/lib/tauri";
 
-export function TitleBar() {
+export function TitleBar({ lyricsOpen, onToggleLyrics }: {
+  lyricsOpen: boolean;
+  onToggleLyrics?: () => void;
+}) {
   const onMinimize = useCallback(async () => {
     if (await isTauri()) {
       const w = await import("@tauri-apps/api/window");
@@ -56,6 +59,19 @@ export function TitleBar() {
         </span>
       </div>
       <div className="flex items-center gap-5 text-ink2">
+        {onToggleLyrics && (
+          <button
+            type="button"
+            onClick={onToggleLyrics}
+            aria-expanded={lyricsOpen}
+            aria-controls={lyricsOpen ? "tool-lyrics" : undefined}
+            title={lyricsOpen ? "收起歌词稿" : "展开歌词稿"}
+            className="flex items-center gap-1.5 border border-line px-2 py-1 text-[11px] font-bold hover:border-ink aria-expanded:border-ink aria-expanded:bg-ink aria-expanded:text-paper"
+          >
+            {lyricsOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            歌词稿
+          </button>
+        )}
         <NotificationHistory />
         <button
           onClick={onMinimize}
