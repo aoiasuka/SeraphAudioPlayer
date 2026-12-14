@@ -106,9 +106,10 @@ export function VirtualGrid<T>({ items, itemKey, renderItem, label, stateKey }: 
       <div ref={gridRef} role="list" aria-label={label}
         className="grid grid-cols-2 content-start gap-4 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
         style={{ paddingTop: startRow * size.stride, paddingBottom: Math.max(0, rows - Math.ceil(end / size.columns)) * size.stride }}>
+        {/* 内层单列允许收缩到 0，避免长文本撑宽卡片，连带放大方形封面并破坏等高测量。 */}
         {items.slice(start, end).map((item, offset) => (
           <div key={itemKey(item)} role="listitem" aria-setsize={items.length} aria-posinset={start + offset + 1}
-            data-grid-index={start + offset} className="grid min-w-0">
+            data-grid-index={start + offset} className="grid min-w-0 grid-cols-1">
             {renderItem(item)}
           </div>
         ))}

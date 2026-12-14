@@ -70,6 +70,69 @@ describe("后端下一首预览", () => {
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("play", expect.objectContaining({ trackId: "c" })));
   });
 
+  const missing = { ...tracks[2]!, cacheMissing: true, sourceId: "BV1234567890" };
+  const plan = { ...preview, version: 1 };
+  const ready = { ...missing, cacheMissing: false, path: "C:/cache/c.flac" };
+
+  it.each([true, false])("点击预览先补缓存，再推进一次队列（播放中 %s）", async (isPlaying) => {
+    set({ playlist: [...tracks.slice(0, 2), missing], playbackQueuePreview: plan, isPlaying });
+    invokeMock.mockResolvedValueOnce(ready).mockResolvedValueOnce({ ...plan, version: 2 });
+    get().playNextPreview();
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("next_track", {
+      force: true, expected: { currentId: "a", nextId: "c", entries: [] },
+    }));
+    expect(invokeMock.mock.calls.map(([name]) => name)).toEqual([
+      "import_bilibili_audio_with_options", "sync_playback_queue", "next_track",
+    ]);
+    expect(get().playlist[2]?.path).toBe(ready.path);
+  });
+
+  it("补缓存期间即使插队的是同一首，也不能消费新条目", async () => {
+    const download = deferred<Track>();
+    set({ playlist: [...tracks.slice(0, 2), missing], playbackQueuePreview: plan });
+    invokeMock.mockReturnValueOnce(download.promise);
+    get().playNextPreview();
+    acceptPreview(get, set, { ...plan, version: 2, temporary: [{ entryId: 9, track: missing }] });
+    download.resolve(ready);
+    await vi.waitFor(() => expect(get().playlist[2]?.cacheMissing).toBe(false));
+    expect(invokeMock.mock.calls.map(([name]) => name)).toEqual(["import_bilibili_audio_with_options"]);
+    expect(get().currentTrack()?.id).toBe("a");
+  });
+
+  it("预览下载失败仍能控制当前曲目和重新点击", async () => {
+    set({ playlist: [...tracks.slice(0, 2), missing], playbackQueuePreview: plan, isPlaying: true, currentTime: 42 });
+    invokeMock.mockRejectedValueOnce(new Error("下载失败"));
+    get().playNextPreview();
+    await vi.waitFor(() => expect(get().notification?.level).toBe("error"));
+    expect(get().isPlaying).toBe(true);
+    expect(get().currentTime).toBe(42);
+    expect(get().nextTrackPreview()?.cacheMissing).toBe(true);
+    get().togglePlayback();
+    expect(invokeMock).toHaveBeenCalledWith("pause", undefined);
+  });
+
+  it("部分删除只清除成功项的所有副本，旧回执不能恢复已删曲目", async () => {
+    const temporary = [1, 2, 1].map((i, entryId) => ({ entryId, track: tracks[i]! }));
+    const old = { ...plan, temporary, nextTrackId: "b" };
+    set({ playbackQueuePreview: old });
+    invokeMock.mockResolvedValueOnce({ deletedIds: ["b"], failures: [{ id: "c" }], deletedFiles: 0 });
+    await get().deleteTracks(["b", "c"]);
+    acceptPreview(get, set, old);
+    expect(get().playbackQueuePreview?.temporary).toEqual([temporary[1]]);
+    expect(get().playlist.map((item) => item.id)).toEqual(["a", "c"]);
+  });
+
+  it("移除当前插队项后回到后端保留的原曲目并停止", async () => {
+    set({ currentTrackIndex: 1, isPlaying: true, playbackQueuePreview: { ...plan, currentTrackId: "b", activeTemporaryId: "b" } });
+    invokeMock.mockResolvedValueOnce(undefined).mockResolvedValueOnce({
+      deletedIds: ["b"], failures: [], deletedFiles: 0, queuePreview: { ...plan, version: 2 },
+    });
+    await get().deleteTrack("b");
+    expect(get().isPlaying).toBe(false);
+    expect(get().currentTrack()?.id).toBe("a");
+    expect(get().nextTrackPreview()?.id).toBe("c");
+  });
+
   it("切歌后不显示上一首的预览，且忽略迟到的同步结果", async () => {
     const old = deferred<PlaybackQueuePreview>();
     invokeMock.mockReturnValueOnce(old.promise);

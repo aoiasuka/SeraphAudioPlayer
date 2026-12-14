@@ -5,7 +5,7 @@ import { trackIndexById } from "@/lib/trackIndex";
 import { resetNextIndexCache } from "./playbackActions";
 import { bumpPlayEpoch, preparingTrackId } from "./playEpoch";
 import { normalizePath, streamingSourceInput, trackMergeKey } from "./trackIdentity";
-import type { PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
+import type { PlaybackQueuePreview, PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 
 let libraryLoadSequence = 0;
 let localImportRevision = 0;
@@ -471,7 +471,8 @@ export function createLibraryActions(
           set({ isPlaying: false, currentTime: 0 });
         }
       }
-      let result = await invoke<DeleteTracksResult>("delete_tracks", { trackIds: ids });
+      const response = await invoke<DeleteTracksResult & { queuePreview?: PlaybackQueuePreview }>("delete_tracks", { trackIds: ids });
+      let result: DeleteTracksResult = response;
       // 仅浏览器演示允许无 IPC 回执；桌面端绝不将无效响应视为删除成功。
       if (!result && !isTauriRuntime()) result = { ...empty, deletedIds: ids };
       if (!result || !Array.isArray(result.deletedIds) || !Array.isArray(result.failures)) {
@@ -505,12 +506,26 @@ export function createLibraryActions(
         }
         const survivingBefore = state.playlist.slice(0, state.currentTrackIndex)
           .filter((item) => !deleted.has(item.id)).length;
+        const oldPlan = state.playbackQueuePreview;
+        const confirmed = response?.queuePreview;
+        const plan = confirmed && (confirmed.version ?? 0) >= (oldPlan?.version ?? 0)
+          ? { ...confirmed, receivedAt: Date.now() } : oldPlan;
+        const playbackQueuePreview = plan && {
+          ...plan,
+          temporary: plan.temporary?.filter((entry) => !deleted.has(entry.track.id)),
+          activeTemporaryId: plan.activeTemporaryId && deleted.has(plan.activeTemporaryId) ? null : plan.activeTemporaryId,
+          currentTrackId: plan.currentTrackId && deleted.has(plan.currentTrackId) ? null : plan.currentTrackId,
+          nextTrackId: plan.nextTrackId && deleted.has(plan.nextTrackId) ? null : plan.nextTrackId,
+        };
+        const anchor = playbackQueuePreview?.currentTrackId;
+        const restored = anchor ? trackIndexById(playlist).get(anchor) : undefined;
         const currentTrackIndex = deletingCurrent
-          ? Math.max(0, Math.min(survivingBefore, playlist.length - 1))
+          ? restored ?? Math.max(0, Math.min(survivingBefore, playlist.length - 1))
           : Math.max(0, playlist.findIndex((item) => item.id === previousId));
 
         return {
           playlist,
+          playbackQueuePreview,
           currentTrackIndex,
           currentTime: deletingCurrent ? 0 : state.currentTime,
           isPlaying: deletingCurrent ? false : state.isPlaying,

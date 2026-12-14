@@ -74,6 +74,10 @@ export function queueTrack({ id, path, title, artist, album, cover, duration }: 
 
 export function acceptPreview(get: PlayerStoreGet, set: PlayerStoreSet, preview: PlaybackQueuePreview) {
   if (!preview || (get().playbackQueuePreview?.version ?? 0) > (preview.version ?? 0)) return;
+  // 临时曲目可以来自其他歌单，但不能把已从整个曲库删除的记录带回来。
+  const { playlist } = get();
+  if (preview.temporary?.some((entry) => !trackById(playlist, entry.track.id)) ||
+      (preview.activeTemporaryId && !trackById(playlist, preview.activeTemporaryId))) return;
   const confirmed = preview.sleep ? { ...preview, receivedAt: Date.now() } : preview;
   set({ playbackQueuePreview: confirmed });
   return confirmed;

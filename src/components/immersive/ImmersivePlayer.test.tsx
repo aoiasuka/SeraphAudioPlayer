@@ -70,7 +70,8 @@ describe("沉浸播放的会话与交互", () => {
     lyricsTab.focus();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: "声学分析" })).toHaveFocus();
-    expect(await screen.findByRole("button", { name: "冻结画面" })).toBeInTheDocument();
+    // 首次切换触发 React.lazy，等待实际模块加载完成，避免并行测试时撞上查询超时。
+    await act(async () => { await vi.dynamicImportSettled(); });
     await user.click(screen.getByRole("button", { name: "冻结画面" }));
     expect(screen.getByRole("button", { name: "继续分析" })).toHaveAttribute("aria-pressed", "true");
     expect(usePlayerStore.getState()).toMatchObject({ currentTime: 15, isPlaying: true });

@@ -1,6 +1,6 @@
 import { ArrowLeft, Search, User, X } from "lucide-react";
 import { useEffect, useMemo } from "react";
-import { filterArtistGroups, groupTracksByArtist } from "@/lib/artists";
+import { filterArtistGroups } from "@/lib/artists";
 import { coverSrc } from "@/lib/tauri";
 import { buildTrackGroupMenuEntries } from "@/lib/trackMenu";
 import { useRememberedState } from "@/lib/viewMemory";
@@ -8,7 +8,7 @@ import { showContextMenu } from "@/store/contextMenu";
 import { usePlayerStore } from "@/store/player";
 import { TrackRows } from "./TrackRows";
 import { VirtualGrid } from "./VirtualGrid";
-import { isLocalTrack } from "./trackFilters";
+import { libraryArtists } from "./trackFilters";
 
 const UNKNOWN_ARTIST = "未知艺术家";
 
@@ -20,9 +20,7 @@ export function ArtistsPage() {
     null
   );
   const [query, setQuery] = useRememberedState("artists:query", "");
-  const localTracks = useMemo(() => playlist.filter(isLocalTrack), [playlist]);
-  // 合作曲目按参与者拆开归组，并按名称排序（规则见 lib/artists.ts）
-  const artists = useMemo(() => groupTracksByArtist(localTracks), [localTracks]);
+  const artists = libraryArtists(playlist);
   const visibleArtists = useMemo(() => filterArtistGroups(artists, query), [artists, query]);
   const activeArtist = useMemo(
     () => artists.find((artist) => artist.key === selectedArtist) ?? null,
@@ -102,6 +100,7 @@ export function ArtistsPage() {
         </div>
       ) : (
         <VirtualGrid
+          key={query.trim()}
           items={visibleArtists}
           itemKey={(artist) => artist.key}
           label="艺术家，方向键浏览"
@@ -125,7 +124,7 @@ export function ArtistsPage() {
                     , displayName)
                   )
                 }
-                className="archive-card p-4 text-left"
+                className="archive-card min-w-0 p-4 text-left"
               >
                 {cover ? (
                   <span className="mb-4 block h-10 w-10 overflow-hidden border-[1.5px] border-ink">

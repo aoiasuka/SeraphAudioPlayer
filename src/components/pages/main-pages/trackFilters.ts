@@ -1,4 +1,6 @@
 import type { Track } from "@/types/track";
+import { groupAlbums } from "@/lib/albums";
+import { groupTracksByArtist } from "@/lib/artists";
 
 /**
  * 流媒体身份只看 ID 前缀与来源字段（与后端 `deletion.rs::is_streaming_track` 同口径）。
@@ -17,7 +19,24 @@ export function isLocalTrack(track: Track) {
 }
 
 // 页面会在切换视图时卸载。按不可变曲库缓存分组，返回时仍可命中排序缓存。
-const libraryGroups = new WeakMap<Track[], { local: Track[]; streaming: Track[] }>();
+interface LibraryGroups {
+  local: Track[];
+  streaming: Track[];
+  artists?: ReturnType<typeof groupTracksByArtist>;
+  albums?: ReturnType<typeof groupAlbums>;
+}
+
+const libraryGroups = new WeakMap<Track[], LibraryGroups>();
+
+export function libraryArtists(tracks: Track[]) {
+  const groups = groupLibrary(tracks);
+  return groups.artists ??= groupTracksByArtist(groups.local);
+}
+
+export function libraryAlbums(tracks: Track[]) {
+  const groups = groupLibrary(tracks);
+  return groups.albums ??= groupAlbums(groups.local);
+}
 
 export function groupLibrary(tracks: Track[]) {
   let groups = libraryGroups.get(tracks);

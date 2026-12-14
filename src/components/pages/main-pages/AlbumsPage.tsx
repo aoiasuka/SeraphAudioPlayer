@@ -1,6 +1,5 @@
 import { ArrowLeft, Disc3 } from "lucide-react";
 import { useEffect, useMemo } from "react";
-import { groupAlbums } from "@/lib/albums";
 import { coverSrc } from "@/lib/tauri";
 import { buildTrackGroupMenuEntries } from "@/lib/trackMenu";
 import { useRememberedState } from "@/lib/viewMemory";
@@ -8,15 +7,13 @@ import { showContextMenu } from "@/store/contextMenu";
 import { usePlayerStore } from "@/store/player";
 import { TrackRows } from "./TrackRows";
 import { VirtualGrid } from "./VirtualGrid";
-import { isLocalTrack } from "./trackFilters";
+import { libraryAlbums } from "./trackFilters";
 
 export function AlbumsPage() {
   const playlist = usePlayerStore((s) => s.playlist);
   // 记住打开的专辑：切到别的页面再回来仍停在这张专辑的详情
   const [selectedAlbumKey, setSelectedAlbumKey] = useRememberedState<string | null>("albums:selected", null);
-  const localTracks = useMemo(() => playlist.filter(isLocalTrack), [playlist]);
-  // LIB5-01：按专辑艺术家分组，组内按碟号、音轨号排序
-  const albums = useMemo(() => groupAlbums(localTracks), [localTracks]);
+  const albums = libraryAlbums(playlist);
   const activeAlbum = useMemo(
     () => albums.find((album) => album.key === selectedAlbumKey) ?? null,
     [albums, selectedAlbumKey]
@@ -93,10 +90,10 @@ export function AlbumsPage() {
               </span>
             )}
             <span className="min-w-0 self-start w-full">
-              <span className="block truncate font-serif text-sm font-bold text-ink">
+              <span className="block truncate font-serif text-sm font-bold text-ink" title={album.title}>
                 {album.title}
               </span>
-              <span className="mt-1 block truncate font-tw text-[11px] text-ink2">
+              <span className="mt-1 block truncate font-tw text-[11px] text-ink2" title={album.artist}>
                 {album.artist} · {album.year ?? "Unknown"}
               </span>
               <span className="mt-1 block truncate font-tw text-[11px] text-ink3">

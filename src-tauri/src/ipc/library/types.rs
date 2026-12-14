@@ -82,6 +82,7 @@ pub struct DeleteTrackRequest {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteTracksResult {
+    pub queue_preview: Option<crate::state::PlaybackQueuePreview>,
     pub deleted_ids: Vec<String>,
     /// 实际移除的音频文件数，不包含完成标记或原本已丢失的文件。
     pub deleted_files: usize,

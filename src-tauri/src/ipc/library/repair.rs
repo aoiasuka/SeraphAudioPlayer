@@ -67,6 +67,7 @@ struct Broken {
 
 #[derive(Serialize)]
 pub struct CheckReport {
+    revision: u64,
     rows: Vec<Broken>,
     skipped: usize,
 }
@@ -201,7 +202,11 @@ fn check(
     }
     guard()?;
     report(&progress);
-    Ok(CheckReport { rows, skipped })
+    Ok(CheckReport {
+        revision: 0,
+        rows,
+        skipped,
+    })
 }
 
 // 主窗口一次只显示一个检查任务。取消或重试令旧任务失效，包括大文件哈希循环。
@@ -224,7 +229,7 @@ pub async fn check_library_files(
     *ACTIVE_JOB.lock() = Some(job.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let result = read_library_snapshot(&app).and_then(|snapshot| {
-            check(
+            let mut report = check(
                 &snapshot.tracks,
                 directory.as_deref(),
                 &job,
@@ -232,7 +237,9 @@ pub async fn check_library_files(
                 |progress| {
                     let _ = app.emit("seraph://repair-progress", progress);
                 },
-            )
+            )?;
+            report.revision = snapshot.revision;
+            Ok(report)
         });
         cancel_library_check(job);
         result
@@ -327,27 +334,84 @@ fn prepare(
     Ok(updated)
 }
 
+// Windows 下在解析（含完整 SHA-256）之前打开候选，只共享读取，直到原子提交结束。
+// 保持句柄存活并复核文件身份，目录改名或链接重定向也不能替换已校验的文件。
+struct CandidateFile {
+    handle: same_file::Handle,
+    #[cfg(not(windows))]
+    modified: std::time::SystemTime,
+}
+
+impl CandidateFile {
+    fn open(path: &Path) -> Result<Self, String> {
+        if !local(path) || !path.is_file() || !is_audio_file(path) {
+            return Err("请选择可读取的本地音频文件".into());
+        }
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ
+        }
+        let file = options
+            .open(path)
+            .map_err(|e| format!("候选文件已被占用或不可读：{e}"))?;
+        Ok(Self {
+            #[cfg(not(windows))]
+            modified: file
+                .metadata()
+                .and_then(|m| m.modified())
+                .map_err(|e| e.to_string())?,
+            handle: same_file::Handle::from_file(file).map_err(|e| e.to_string())?,
+        })
+    }
+
+    fn verify(&self, change: &Replacement) -> Result<(), String> {
+        let path = Path::new(&change.path);
+        let current = same_file::Handle::from_path(path).map_err(|e| e.to_string())?;
+        if issue(Path::new(&change.old_path)) != Some(Issue::Missing) || self.handle != current {
+            return Err("原路径或候选文件发生变化，请重新检查".into());
+        }
+        #[cfg(not(windows))]
+        if fs::metadata(path).and_then(|m| m.modified()).ok() != Some(self.modified) {
+            return Err("候选文件发生变化，请重新检查".into());
+        }
+        Ok(())
+    }
+}
+
 #[tauri::command]
-pub async fn repair_library_files(app: AppHandle, changes: Vec<Replacement>) -> Result<(), String> {
+pub async fn repair_library_files(
+    app: AppHandle,
+    revision: u64,
+    changes: Vec<Replacement>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let snapshot = read_library_snapshot(&app)?;
+        if revision != snapshot.revision {
+            return Err("曲库已发生变化，请重新检查".into());
+        }
+        let candidates = changes
+            .iter()
+            .map(|change| CandidateFile::open(Path::new(&change.path)))
+            .collect::<Result<Vec<_>, _>>()?;
         let updated = prepare(
             &snapshot.tracks,
             &changes,
             covers_dir_path(&app).ok().as_deref(),
         )?;
-        let _guard = LIBRARY_LOCK.lock();
-        if !Arc::ptr_eq(&snapshot, &read_library_snapshot_for_update(&app)?) {
-            return Err("曲库已发生变化，请重新检查".to_string());
-        }
-        for change in &changes {
-            if issue(Path::new(&change.old_path)) != Some(Issue::Missing)
-                || content_fingerprint(Path::new(&change.path))? != change.fingerprint
-            {
-                return Err("原路径或候选文件发生变化，请重新检查".to_string());
+        {
+            let _guard = LIBRARY_LOCK.lock();
+            if !Arc::ptr_eq(&snapshot, &read_library_snapshot_for_update(&app)?) {
+                return Err("曲库已发生变化，请重新检查".to_string());
             }
+            for (candidate, change) in candidates.iter().zip(&changes) {
+                candidate.verify(change)?;
+            }
+            write_cached_tracks(&app, updated)?;
         }
-        write_cached_tracks(&app, updated)?;
+        drop(candidates);
         for change in changes {
             let _ = app.emit(super::commands::LYRICS_UPDATED_EVENT, &change.id);
         }
@@ -404,7 +468,16 @@ mod tests {
                 manual: false,
             })
             .collect::<Vec<_>>();
+        let candidate = CandidateFile::open(Path::new(&changes[0].path)).unwrap();
         let repaired = prepare(&original, &changes, None).unwrap();
+        candidate.verify(&changes[0]).unwrap();
+        assert!(candidate.verify(&changes[1]).is_err());
+        #[cfg(windows)]
+        assert!(fs::OpenOptions::new()
+            .write(true)
+            .open(&changes[0].path)
+            .is_err());
+        drop(candidate);
         let failed = storage.save_with(&repaired, Some(&original), |path, bytes| {
             if path.ends_with("library-snapshot.json") {
                 Err("模拟快照写入失败".into())

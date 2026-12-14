@@ -1,4 +1,5 @@
 import { invoke, isTauriRuntime, normalizeIpcError } from "@/lib/tauri";
+import { trackById } from "@/lib/trackIndex";
 import { usePlayerStore } from "@/store/player";
 import { acceptPreview, queueTrack, syncPlaybackQueue } from "./queueSync";
 import type { PlaybackQueuePreview } from "./types";
@@ -15,11 +16,15 @@ export function editTemporary(edit: Edit) {
   edits = edits.then(async () => {
     if (!isTauriRuntime()) throw new Error("临时播放需要桌面端");
     await syncPlaybackQueue(get, set);
-    const payload = "tracks" in edit ? { action: edit.action, tracks: edit.tracks.map(queueTrack) } : edit;
+    const payload = "tracks" in edit ? { action: edit.action, tracks: edit.tracks.flatMap(({ id }) => {
+      const track = trackById(get().playlist, id);
+      return track ? [queueTrack(track)] : [];
+    }) } : edit;
+    if ("tracks" in payload && !payload.tracks.length) return;
     const preview = await invoke<PlaybackQueuePreview>("edit_temporary_queue", { edit: payload });
     acceptPreview(get, set, preview);
-    if ("tracks" in edit) get().showNotification(
-      edit.action === "prepend" ? `已安排下一首播放 · ${edit.tracks.length} 首` : `已加入临时队列 · ${edit.tracks.length} 首`
+    if ("tracks" in payload) get().showNotification(
+      edit.action === "prepend" ? `已安排下一首播放 · ${payload.tracks.length} 首` : `已加入临时队列 · ${payload.tracks.length} 首`
     );
   }).catch((err) => get().showNotification(normalizeIpcError(err).message, "error"));
   return edits;

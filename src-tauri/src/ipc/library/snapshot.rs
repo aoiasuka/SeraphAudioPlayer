@@ -1,10 +1,14 @@
 use super::types::ImportedTrack;
 use serde::{ser::SerializeSeq, Serialize, Serializer};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
 /// 顺序列表与 ID 索引属于同一个不可变快照，读者无需持锁克隆整库。
 pub(crate) struct LibrarySnapshot {
+    pub(super) revision: u64,
     pub(crate) tracks: Vec<ImportedTrack>,
     index_by_id: HashMap<String, usize>,
 }
@@ -36,7 +40,9 @@ impl LibrarySnapshot {
             // 兼容旧缓存的重复 ID：与原先 iter().find() 一样取第一项。
             index_by_id.entry(track.id.clone()).or_insert(index);
         }
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
         Self {
+            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
             tracks,
             index_by_id,
         }

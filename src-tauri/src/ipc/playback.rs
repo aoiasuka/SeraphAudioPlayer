@@ -179,10 +179,17 @@ pub async fn seek(state: State<'_, AppState>, seconds: f64) -> IpcResult<()> {
 }
 
 #[tauri::command]
-pub async fn next_track(state: State<'_, AppState>, force: Option<bool>) -> IpcResult<()> {
+pub async fn next_track(
+    state: State<'_, AppState>,
+    force: Option<bool>,
+    expected: Option<crate::state::ExpectedNext>,
+) -> IpcResult<()> {
     debug!("ipc::next_track");
     let state = (*state).clone();
-    run_blocking(move || state.advance_manual(TrackAdvance::Next, force.unwrap_or(false))).await
+    run_blocking(move || {
+        state.advance_checked(TrackAdvance::Next, force.unwrap_or(false), expected)
+    })
+    .await
 }
 
 #[tauri::command]

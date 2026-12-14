@@ -20,7 +20,7 @@ interface Broken {
   candidates: string[];
   ambiguous: boolean;
 }
-interface Report { rows: Broken[]; skipped: number }
+interface Report { revision: number; rows: Broken[]; skipped: number }
 interface Progress { job: string; checked: number; total: number; scanned: number; matched: number }
 interface Choice { path: string; fingerprint: string; manual: boolean }
 const button = "stamp-btn px-3 py-2 text-xs font-bold disabled:opacity-40";
@@ -103,7 +103,7 @@ export function LibraryRepair() {
     setBusy("saving");
     setError("");
     try {
-      await invoke("repair_library_files", { changes });
+      await invoke("repair_library_files", { revision: report?.revision, changes });
       await usePlayerStore.getState().loadBackendLibrary();
       usePlayerStore.getState().showNotification(`已修复 ${changes.length} 首曲目`);
       setVisible(false);

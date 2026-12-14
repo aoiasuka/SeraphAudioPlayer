@@ -165,6 +165,9 @@ fn delete_track_inner(app: &AppHandle, track: &DeleteTrackRequest) -> IpcResult<
     let result = super::deletion::delete_selected_tracks(tracks, &ids, |updated| {
         write_cached_tracks(app, updated)
     })?;
+    drop(_guard);
+    app.state::<crate::state::AppState>()
+        .remove_deleted_tracks(&result.deleted_ids);
     if let Some(failure) = result.failures.first() {
         return Err(IpcError::from(failure.message.clone()));
     }
@@ -180,9 +183,14 @@ pub async fn delete_tracks(
         // 一次持锁读改写，防止与导入/重缓存互相覆盖；整批只提交一次存储代次。
         let _guard = LIBRARY_LOCK.lock();
         let tracks = read_cached_tracks_for_update(&app)?;
-        super::deletion::delete_selected_tracks(tracks, &track_ids, |updated| {
+        let mut result = super::deletion::delete_selected_tracks(tracks, &track_ids, |updated| {
             write_cached_tracks(&app, updated)
-        })
+        })?;
+        drop(_guard);
+        result.queue_preview = app
+            .state::<crate::state::AppState>()
+            .remove_deleted_tracks(&result.deleted_ids);
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|err| IpcError::from(format!("批量删除任务异常终止: {err}")))?

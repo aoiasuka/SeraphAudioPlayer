@@ -92,6 +92,28 @@ describe("页面状态记忆（切换页面后恢复）", () => {
     expect(screen.getByText("2 首曲目")).toBeInTheDocument();
   });
 
+  it("连续筛选从首条开始，直接清空和无结果后清空都恢复原位置", () => {
+    usePlayerStore.setState({ playlist: Array.from({ length: 500 }, (_, i) => track(String(i), "Song", `Artist ${i}`)) });
+    render(<ArtistsPage />);
+    const input = screen.getByLabelText("筛选艺术家");
+    const grid = () => screen.getByRole("list").parentElement!;
+    input.focus();
+    fireEvent.scroll(grid(), { target: { scrollTop: 1360 } });
+    for (const value of ["Artist 1", "Artist 2"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(input).toHaveFocus();
+      expect(grid().scrollTop).toBe(0);
+      expect(grid().querySelector("[data-grid-index]")).toHaveAttribute("data-grid-index", "0");
+      fireEvent.scroll(grid(), { target: { scrollTop: 2720 } });
+    }
+    fireEvent.change(input, { target: { value: "" } });
+    expect(grid().scrollTop).toBe(1360);
+    fireEvent.change(input, { target: { value: "不存在" } });
+    expect(screen.queryByRole("list")).toBeNull();
+    fireEvent.change(input, { target: { value: "" } });
+    expect(grid().scrollTop).toBe(1360);
+  });
+
   it("艺术家页的筛选框按名称过滤", () => {
     render(<ArtistsPage />);
     fireEvent.change(screen.getByLabelText("筛选艺术家"), { target: { value: "方文" } });

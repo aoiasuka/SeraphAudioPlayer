@@ -108,6 +108,33 @@ describe("切歌时的歌词时间轴", () => {
     expect(invoke).toHaveBeenCalledWith("pause", undefined);
   });
 
+  it.each(["playback_stopped", "playback_paused"])("播放键补缓存期间 %s 取消起播，之后仍可主动播放", async (type) => {
+    const get = usePlayerStore.getState;
+    const track = { ...get().playlist[0]!, cacheMissing: true, sourceId: "BV1234567890" };
+    usePlayerStore.setState({ playlist: [track] });
+    let done!: (ready: Track) => void;
+    const pending = new Promise<Track>((resolve) => { done = resolve; });
+    vi.mocked(invoke).mockImplementation(async (cmd) =>
+      cmd === "import_bilibili_audio_with_options" ? pending : undefined);
+    renderHook(usePlayback);
+    act(() => get().togglePlayback());
+    expect(invoke).toHaveBeenCalledWith("import_bilibili_audio_with_options", expect.anything());
+    emit({ type });
+    await act(async () => done({ ...track, cacheMissing: false }));
+    expect(invoke).not.toHaveBeenCalledWith("play", expect.anything());
+    expect(get().isPlaying).toBe(false);
+    expect(get().currentTime).toBe(90);
+    await act(async () => get().togglePlayback());
+    expect(invoke).toHaveBeenCalledWith("play", expect.objectContaining({ trackId: "a" }));
+  });
+
+  it("已删除曲目的迟到起播事件不改变当前状态", () => {
+    renderHook(usePlayback);
+    emit({ type: "playback_started", track_id: "removed" });
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+    expect(usePlayerStore.getState().currentTime).toBe(90);
+  });
+
   it("解码失败后由停止事件结束界面播放态", () => {
     usePlayerStore.setState({ isPlaying: true });
     renderHook(usePlayback);

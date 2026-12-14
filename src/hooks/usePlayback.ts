@@ -169,7 +169,8 @@ export function usePlayback() {
       usePlayerStore.setState((state) => {
         const index = trackId ? trackIndexById(state.playlist).get(trackId) ?? -1 : -1;
         const playing = event.type === "playback_started" ? { isPlaying: true, systemResume: null } : {};
-        if (index < 0 || !trackId) return playing;
+        if (trackId && index < 0) return {}; // 已移除曲目的迟到起播事件
+        if (!trackId) return playing;
         // PlaybackStarted 也带曲目身份：即使遗漏 TrackChanged，歌词仍能跟随起播。
         if (event.type === "playback_started" && index === state.currentTrackIndex) {
           return playing;

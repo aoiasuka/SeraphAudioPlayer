@@ -26,7 +26,7 @@ afterEach(cleanup);
 it("批量只选唯一命中，写失败保留选择，成功后才刷新", async () => {
   const user = userEvent.setup();
   vi.mocked(open).mockResolvedValue("E:/album");
-  call.mockResolvedValueOnce({ rows: [row] }).mockResolvedValueOnce({ rows: [
+  call.mockResolvedValueOnce({ revision: 7, rows: [row] }).mockResolvedValueOnce({ revision: 7, rows: [
     { ...row, candidates: ["E:/album/a.flac"] },
     { ...row, id: "local-b", candidates: ["E:/b.flac", "E:/copy.flac"] },
     { ...row, id: "local-c", issue: "offline" },
@@ -42,7 +42,7 @@ it("批量只选唯一命中，写失败保留选择，成功后才刷新", asyn
   await user.click(screen.getByText("确认修复 1 首"));
   expect(await screen.findByRole("alert")).toHaveTextContent("快照写入失败");
   expect(refreshed).not.toHaveBeenCalled();
-  expect(call).toHaveBeenLastCalledWith("repair_library_files", { changes: [
+  expect(call).toHaveBeenLastCalledWith("repair_library_files", { revision: 7, changes: [
     { id: row.id, oldPath: row.oldPath, path: "E:/album/a.flac", fingerprint: "original", manual: false },
   ] });
   await user.click(screen.getByText("E:/copy.flac"));
@@ -54,14 +54,14 @@ it("批量只选唯一命中，写失败保留选择，成功后才刷新", asyn
 it("手动定位先预读指纹，明确确认前不提交", async () => {
   const user = userEvent.setup();
   vi.mocked(open).mockResolvedValue("E:/tagged.flac");
-  call.mockResolvedValueOnce({ rows: [row] }).mockResolvedValueOnce("changed");
+  call.mockResolvedValueOnce({ revision: 7, rows: [row] }).mockResolvedValueOnce("changed");
   render(<LibraryRepair />);
   await user.click(screen.getByText("检查失效文件"));
   await user.click(await screen.findByText("手动定位"));
   expect(await screen.findByText(/无一致指纹/)).toBeVisible();
   expect(call).toHaveBeenLastCalledWith("inspect_replacement", { path: "E:/tagged.flac" });
   await user.click(screen.getByText("确认修复 1 首"));
-  expect(call).toHaveBeenLastCalledWith("repair_library_files", { changes: [
+  expect(call).toHaveBeenLastCalledWith("repair_library_files", { revision: 7, changes: [
     { id: row.id, oldPath: row.oldPath, path: "E:/tagged.flac", fingerprint: "changed", manual: true },
   ] });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lyricDocument } from "@/lib/lyrics/document";
-import { filterAndSortTracks, groupLibrary, isStreamingTrack } from "./trackFilters";
+import { filterAndSortTracks, groupLibrary, isStreamingTrack, libraryArtists, libraryAlbums } from "./trackFilters";
 import type { Track } from "@/types/track";
 
 function makeTrack(overrides: Partial<Track> & { id: string }): Track {
@@ -29,6 +29,21 @@ const TRACKS: Track[] = [
 ];
 
 describe("filterAndSortTracks", () => {
+  it("专辑与艺术家按曲库引用复用，更新标签、导入与删除都会失效", () => {
+    const original = [TRACKS[0]!, makeTrack({ id: "bilibili-ignore" })];
+    const artists = libraryArtists(original);
+    const albums = libraryAlbums(original);
+    expect(libraryArtists(original)).toBe(artists);
+    expect(libraryAlbums(original)).toBe(albums);
+    expect(artists).toHaveLength(1);
+    expect(albums).toHaveLength(1);
+    const updated = [{ ...original[0]!, artist: "New", album: "Changed" }, TRACKS[1]!];
+    expect(libraryArtists(updated).map((g) => g.name)).toContain("New");
+    expect(libraryAlbums(updated).map((g) => g.title)).toContain("Changed");
+    expect(libraryArtists(updated.slice(1))).toHaveLength(1);
+    expect(libraryAlbums(updated.slice(1))).toHaveLength(1);
+  });
+
   it("切页复用本地曲库分组和标题排序，曲库变更后重新分组", () => {
     const tracks = [...TRACKS, makeTrack({ id: "bilibili-video" })];
     const { local, streaming } = groupLibrary(tracks);

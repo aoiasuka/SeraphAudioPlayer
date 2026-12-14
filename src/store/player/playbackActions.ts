@@ -8,6 +8,7 @@ import { playbackQueueTracks, syncPlaybackModes, syncPlaybackQueue } from "./que
 import type { PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
 import { isTauriRuntime, normalizeIpcError } from "@/lib/tauri";
 import { trackById, trackIndexById } from "@/lib/trackIndex";
+import type { Track } from "@/types/track";
 import { volumeToGain } from "@/lib/volume";
 
 // 审2-R2：代际计数迁至 ./playEpoch（避免与 outputActions 循环导入），此处重新导出保持既有导入兼容
@@ -94,6 +95,48 @@ export function createPlaybackActions(
   // 按意图代次而非布尔值识别请求，避免 A→B→A 的旧回调回滚新选择。
   let shuffleRevision = 0;
   let loopRevision = 0;
+  // 下载可继续写回缓存，但只有最后一次播放请求可以选曲或启动引擎。
+  async function preparePlayback(track: Track, epoch: number, start: (ready: Track) => Promise<void>) {
+    const current = () => epoch === currentPlayEpoch();
+    let prepared = false;
+    try {
+      const ready = await ensurePlayableTrack(
+        track,
+        (updated) => set((state) => ({
+          playlist: state.playlist.map((item) => item.id === track.id ? updated : item),
+        })),
+        (message) => { if (current()) get().showNotification(message); }
+      );
+      if (!current() || !trackById(get().playlist, ready.id)) return;
+      prepared = true;
+      await start(ready);
+    } catch (err) {
+      if (!current()) return;
+      if (prepared) reportPlaybackCommandError(get, "Failed to start playback", err);
+      else get().showNotification(bilibiliImportErrorMessage(err), "error");
+    } finally {
+      finishPreparing(epoch);
+    }
+  }
+
+  function playSelected(track: Track, epoch: number, select?: (index: number) => void, announce = false) {
+    const previousId = get().currentTrack()?.id;
+    void preparePlayback(track, epoch, async (ready) => {
+      if (get().currentTrack()?.id !== previousId) return;
+      if (select) select(trackIndexById(get().playlist).get(ready.id)!);
+      const current = () => epoch === currentPlayEpoch() && get().currentTrack()?.id === ready.id;
+      try {
+        await sendPlayCommand(ready, get, set, () => get().currentTime, current);
+      } catch (err) {
+        if (current()) set({ isPlaying: false });
+        throw err;
+      }
+      if (!current()) return;
+      if (!isTauriRuntime()) set({ isPlaying: true });
+      if (announce) get().showNotification(`正在播放: ${ready.title}`);
+    });
+  }
+
   return {
   nextTrackPreview: () => {
     const { playlist, currentTrackIndex, recentTrackIds, shuffleMode, playbackQueuePreview } = get();
@@ -121,14 +164,27 @@ export function createPlaybackActions(
   playNextPreview: () => {
     const next = get().nextTrackPreview();
     if (!next) return;
-    if (isTauriRuntime() && !get().isPlaying && get().playbackQueuePreview?.version !== undefined) {
-      const epoch = bumpPlayEpoch();
-      void syncPlaybackQueue(get, set).then(() => {
-        if (epoch === currentPlayEpoch()) return sendCommandAsync("next_track", { force: true });
-      }).catch((err) => reportPlaybackCommandError(get, "Failed to play preview", err));
+    const plan = get().playbackQueuePreview;
+    if (isTauriRuntime() && plan?.version !== undefined) {
+      const epoch = bumpPlayEpoch(next.id);
+      const entries = plan.temporary?.map((entry) => entry.entryId) ?? [];
+      const expected = { currentId: plan.currentTrackId, nextId: next.id, entries };
+      const matches = () => {
+        const live = get().playbackQueuePreview;
+        return epoch === currentPlayEpoch() && live?.currentTrackId === expected.currentId &&
+          get().nextTrackPreview()?.id === next.id && (live?.temporary?.length ?? 0) === entries.length &&
+          entries.every((id, i) => live?.temporary?.[i]?.entryId === id);
+      };
+      void preparePlayback(next, epoch, async () => {
+        if (!matches()) return;
+        await syncPlaybackQueue(get, set);
+        if (!matches()) return;
+        seekGuard.until = 0;
+        await sendCommandAsync("next_track", { force: true, expected });
+      });
       return;
     }
-    if (isTauriRuntime() && (get().playbackQueuePreview?.version !== undefined || !next.cacheMissing) && get().isPlaying) {
+    if (isTauriRuntime() && !next.cacheMissing && get().isPlaying) {
       get().nextTrack();
       return;
     }
@@ -151,47 +207,7 @@ export function createPlaybackActions(
       return;
     }
 
-    const epoch = bumpPlayEpoch();
-    void ensurePlayableTrack(
-      track,
-      (updatedTrack) => {
-        set((state) => ({
-          playlist: state.playlist.map((item) =>
-            item.id === track.id ? updatedTrack : item
-          ),
-        }));
-      },
-      get().showNotification
-    )
-      .then((playableTrack) => {
-        // 发现2：期间用户已有更新的播放意图，丢弃过期续体
-        if (epoch !== currentPlayEpoch()) return;
-        if (get().currentTrack()?.id !== playableTrack.id) return;
-        // 审2-R2：把复查回调下沉进 sendPlayCommand，其内部两个 await 之后、
-        // 真正发 "play" 之前再核对一次代际与当前曲目。
-        void sendPlayCommand(playableTrack, get, set, () => get().currentTime, () =>
-          epoch === currentPlayEpoch() &&
-          get().currentTrack()?.id === playableTrack.id
-        )
-          .then(() => {
-            if (epoch !== currentPlayEpoch()) return;
-            if (get().currentTrack()?.id !== playableTrack.id) return;
-            // 发现15：Tauri 下 isPlaying 由 playback_started 事件驱动，
-            // 不在此乐观置位，避免短暂覆盖用户刚按下的暂停；stub 模式无事件，保留置位。
-            if (!isTauriRuntime()) set({ isPlaying: true });
-            get().showNotification(`正在播放: ${playableTrack.title}`);
-          })
-          .catch((err) => {
-            reportPlaybackCommandError(get, "Failed to start playback", err);
-            if (epoch === currentPlayEpoch()) set({ isPlaying: false });
-          });
-      })
-      .catch((err) => {
-        if (epoch !== currentPlayEpoch() || get().currentTrack()?.id !== track.id) return;
-
-        console.warn("Failed to prepare streaming track", err);
-        get().showNotification(bilibiliImportErrorMessage(err), "error");
-      });
+    playSelected(track, bumpPlayEpoch(track.cacheMissing ? track.id : undefined), undefined, true);
   },
 
   nextTrack: () => {
@@ -254,58 +270,9 @@ export function createPlaybackActions(
       });
     };
     // 下载期间保留旧曲的选择、队列、进度与暂停能力。
-    const previousId = get().currentTrack()?.id;
     if (!waiting) select(index);
     if (shouldPlay) {
-      void ensurePlayableTrack(
-        track,
-        (updatedTrack) => {
-          set((state) => ({
-            playlist: state.playlist.map((item) =>
-              item.id === track.id ? updatedTrack : item
-            ),
-          }));
-        },
-        (message) => { if (epoch === currentPlayEpoch()) get().showNotification(message); }
-      )
-        .then((playableTrack) => {
-          if (epoch !== currentPlayEpoch()) return;
-          if (waiting) {
-            finishPreparing(epoch);
-            if (get().currentTrack()?.id !== previousId) return;
-            const liveIndex = trackIndexById(get().playlist).get(playableTrack.id);
-            if (liveIndex === undefined) return;
-            select(liveIndex);
-          }
-          if (get().currentTrack()?.id !== playableTrack.id) return;
-          // 审2-R2：复查回调下沉进 sendPlayCommand，内部 await 之后再核对一次
-          void sendPlayCommand(playableTrack, get, set, () => get().currentTime, () =>
-            epoch === currentPlayEpoch() &&
-            get().currentTrack()?.id === playableTrack.id
-          )
-            .then(() => {
-              // 双击从停止态起播时，stub 模式无 playback_started 事件，手动置位；
-              // Tauri 模式仍由事件驱动 isPlaying（与 togglePlayback 一致）。
-              if (
-                forcePlay &&
-                !isTauriRuntime() &&
-                epoch === currentPlayEpoch() &&
-                get().currentTrack()?.id === playableTrack.id
-              ) {
-                set({ isPlaying: true });
-              }
-            })
-            .catch((err) => {
-              reportPlaybackCommandError(get, "Failed to start playback", err);
-              if (epoch === currentPlayEpoch()) set({ isPlaying: false });
-            });
-        })
-        .catch((err) => {
-          if (epoch !== currentPlayEpoch()) return;
-          finishPreparing(epoch);
-          console.warn("Failed to prepare streaming track", err);
-          get().showNotification(bilibiliImportErrorMessage(err), "error");
-        });
+      playSelected(track, epoch, waiting ? select : undefined);
     } else {
       void syncPlaybackQueue(get, set).catch((err) => {
 

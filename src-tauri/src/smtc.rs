@@ -208,11 +208,11 @@ fn update_track_metadata(
         duration: (track.duration > 0).then(|| Duration::from_secs(track.duration)),
     })?;
 
-    let playing = *state.player_state.read() == PlayerState::Playing;
-    controls.set_playback(if playing {
-        MediaPlayback::Playing { progress: None }
-    } else {
-        MediaPlayback::Paused { progress: None }
+    let phase = *state.player_state.read();
+    controls.set_playback(match phase {
+        PlayerState::Playing => MediaPlayback::Playing { progress: None },
+        PlayerState::Stopped => MediaPlayback::Stopped,
+        _ => MediaPlayback::Paused { progress: None },
     })
 }
 

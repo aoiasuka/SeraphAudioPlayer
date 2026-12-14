@@ -154,6 +154,14 @@ pub struct PlaybackQueuePreview {
     pub shuffle_mode: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedNext {
+    current_id: String,
+    next_id: String,
+    entries: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum TrackAdvance {
     Next,
@@ -293,6 +301,38 @@ impl AppState {
         queue.preview()
     }
 
+    // 曲库提交成功后才清理，调用方已释放曲库锁。先撤销尚未输出的无缝预读。
+    pub fn remove_deleted_tracks(&self, ids: &[String]) -> Option<PlaybackQueuePreview> {
+        if ids.is_empty() {
+            return None;
+        }
+        let deleted = ids.iter().map(String::as_str).collect::<HashSet<_>>();
+        let mut intent = self.playback_control.lock();
+        let _change = self.audio.queue_change();
+        let current_removed = self
+            .playback_queue
+            .read()
+            .current_track()
+            .is_some_and(|track| deleted.contains(track.id.as_str()));
+        if current_removed {
+            if let Err(err) = self.stop_locked(&mut intent, None) {
+                tracing::warn!("移除当前曲目时停止播放失败: {err}");
+            }
+        }
+        let mut queue = self.playback_queue.write();
+        queue.remove_deleted(&deleted);
+        let preview = queue.preview();
+        drop(queue);
+        if current_removed {
+            if let Some(track_id) = preview.current_track_id.clone() {
+                self.event_bus
+                    .publish(PlayerEvent::TrackChanged { track_id });
+            }
+        }
+        self.plan_changed(None);
+        Some(preview)
+    }
+
     fn plan_changed(&self, message: Option<&str>) {
         self.event_bus.publish(PlayerEvent::PlaybackPlanChanged {
             message: message.map(str::to_owned),
@@ -354,12 +394,25 @@ impl AppState {
     }
 
     pub fn advance_manual(&self, direction: TrackAdvance, force: bool) -> Result<(), String> {
+        self.advance_checked(direction, force, None)
+    }
+
+    pub fn advance_checked(
+        &self,
+        direction: TrackAdvance,
+        force: bool,
+        expected: Option<ExpectedNext>,
+    ) -> Result<(), String> {
         let mut intent = self.playback_control.lock();
         let _change = self.audio.queue_change();
         if self.sleep_due(None) {
             return self.stop_locked(&mut intent, Some("睡眠定时已到，播放已停止"));
         }
         let mut queue = self.playback_queue.write();
+        // 在与系统媒体键、自动续播和插队共用的锁内复查，读取预览本身不会使请求过期。
+        if expected.is_some_and(|plan| !queue.matches_plan(&plan)) {
+            return Ok(());
+        }
         if queue.cancel_end() {
             self.plan_changed(Some("已切换曲目，播完停止已取消"));
         }
@@ -551,6 +604,50 @@ impl PlaybackQueue {
             return true;
         }
         false
+    }
+
+    fn matches_plan(&mut self, expected: &ExpectedNext) -> bool {
+        self.is_current_track(&expected.current_id)
+            && self
+                .pending
+                .iter()
+                .map(|entry| entry.entry_id)
+                .eq(expected.entries.iter().copied())
+            && self.preview().next_track_id.as_ref() == Some(&expected.next_id)
+    }
+
+    fn remove_deleted(&mut self, deleted: &HashSet<&str>) {
+        let keep = |track: &PlaybackQueueTrack| !deleted.contains(track.id.as_str());
+        self.pending.retain(|entry| keep(&entry.track));
+        self.active = self.active.take().filter(&keep);
+        self.recent_track_ids
+            .retain(|id| !deleted.contains(id.as_str()));
+        let old_len = self.tracks.len();
+        let index = self
+            .tracks
+            .iter()
+            .take(self.current_index)
+            .filter(|t| keep(t))
+            .count();
+        let next_id = self.next_index.map(|index| self.tracks[index].id.clone());
+        self.tracks.retain(keep);
+        if self.tracks.len() != old_len {
+            self.index_by_id = self
+                .tracks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.id.clone(), i))
+                .collect();
+            self.current_index = clamp_index(index, self.tracks.len());
+            self.next_index = next_id
+                .and_then(|id| self.index_by_id.get(&id).copied())
+                .filter(|&i| i != self.current_index);
+            self.retain_history();
+            // 后续旧内容版本的增量同步必须改发完整队列。
+            if let Some(token) = &mut self.sync_token {
+                token.revision.clear();
+            }
+        }
     }
 
     fn edit(&mut self, edit: QueueEdit) {
@@ -1366,6 +1463,33 @@ mod tests {
             Some(queue.advance(TrackAdvance::Next).unwrap().id),
             preview.next_track_id
         );
+    }
+
+    #[test]
+    fn deletion_preserves_other_entries_and_reserved_successor() {
+        let mut q = PlaybackQueue::default();
+        q.sync(tracks(&["a", "b", "c", "d"]), 0, vec![], true, false);
+        q.next_index = Some(2);
+        q.edit(QueueEdit::Append {
+            tracks: tracks(&["x", "b", "y", "b", "z"]),
+        });
+        q.start_temporary();
+        let old = ExpectedNext {
+            current_id: "x".into(),
+            next_id: "b".into(),
+            entries: vec![2, 3, 4, 5],
+        };
+        assert!(q.matches_plan(&old));
+        q.remove_deleted(&HashSet::from(["b", "x"]));
+        assert!(!q.matches_plan(&old));
+        assert!(q.matches_plan(&ExpectedNext {
+            current_id: "a".into(),
+            next_id: "y".into(),
+            entries: vec![3, 5]
+        }));
+        q.remove_deleted(&HashSet::from(["y", "z"]));
+        assert_eq!(q.preview().next_track_id.as_deref(), Some("c"));
+        assert!(!q.index_by_id.contains_key("b"));
     }
 
     #[test]
