@@ -1,6 +1,9 @@
 .analysis-board {
   position: relative;
   height: 100%;
+  /* 分数缩放时，按 clientWidth/Height 取整的仪表可能越界不足 1px。
+     仅让分屏板自身的最小尺寸触发外层滚动，避免滚动条反复出现并触发重排。 */
+  overflow: clip;
   background: #857d70;
   outline: 1px solid #2b2722;
   outline-offset: -1px;
