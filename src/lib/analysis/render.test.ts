@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { prepCanvas } from "./render";
+import { drawSoundField, prepCanvas, resolveArchiveColors } from "./render";
+import { createAnalysisView } from "./view";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -10,6 +11,43 @@ function canvasWithContext() {
   vi.spyOn(canvas, "getContext").mockReturnValue({ setTransform } as unknown as CanvasRenderingContext2D);
   return { canvas, setTransform };
 }
+
+describe("声场散点与竖向相关度表", () => {
+  function renderField(trail: Float32Array[], corr?: number) {
+    const fillRect = vi.fn<(x: number, y: number, w: number, h: number) => void>();
+    const fillText = vi.fn();
+    const ctx = {
+      clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(), fillRect, fillText,
+      getTransform: () => ({ a: 1, d: 1 }),
+    } as unknown as CanvasRenderingContext2D;
+    const view = createAnalysisView();
+    view.stereo.corr = corr ?? 0;
+    drawSoundField(ctx, 248, 200, view, resolveArchiveColors(), "lissajous", trail,
+      corr !== undefined, { background: false });
+    return { rects: fillRect.mock.calls, labels: fillText.mock.calls };
+  }
+
+  it("静音居中，弱信号半径取 0.62 次幂，满幅信号保留在菱形内", () => {
+    const { rects } = renderField([new Float32Array([0, 0, 0.25, 0.25, 1, 1, -1, 1])]);
+    const [center, weak, peak, side] = rects;
+    expect(center![0] + center![2] / 2).toBeCloseTo(124);
+    expect(center![1] + center![3] / 2).toBeCloseTo(100);
+    expect(weak![0]).toBeCloseTo(center![0]);
+    expect((center![1] - weak![1]) / (center![1] - peak![1])).toBeCloseTo(0.25 ** 0.62);
+    expect(side![0] - center![0]).toBeCloseTo(center![1] - peak![1]);
+  });
+
+  it("纸色只覆盖历史层，表占右侧 48px，正负读数分别从中心上下延伸", () => {
+    const sample = new Float32Array([0, 0]);
+    const { rects, labels } = renderField([sample, sample], -1);
+    expect(rects[1]).toEqual([0, 0, 200, 200]);
+    expect(rects[2]![0] + rects[2]![2] / 2).toBeCloseTo(100);
+    expect(rects[3]).toEqual([212, 93.5, 6, 81.5]);
+    expect(labels).toEqual([["ρ-1.00", 224, 193]]);
+    expect(renderField([], 1).rects[0]).toEqual([212, 12, 6, 81.5]);
+    expect(renderField([]).labels).toHaveLength(0);
+  });
+});
 
 describe("分析画布的像素密度", () => {
   it("独立动态层允许低于原生 DPR，静态层仍可保留原生精度", () => {

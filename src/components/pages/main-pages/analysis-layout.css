@@ -1,0 +1,68 @@
+.analysis-board {
+  position: relative;
+  height: 100%;
+  background: #857d70;
+  outline: 1px solid #2b2722;
+  outline-offset: -1px;
+}
+.analysis-board[data-unlocked] section > header { cursor: grab; touch-action: none; }
+.analysis-board[data-unlocked] section > header:active { cursor: grabbing; }
+.analysis-board[data-unlocked] section > header h2 { cursor: inherit; }
+.analysis-divider {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+}
+.analysis-divider[aria-orientation=vertical] { cursor: col-resize; }
+.analysis-divider[aria-orientation=horizontal] { cursor: row-resize; }
+.analysis-divider:is(:focus-visible,:hover,:active)::before {
+  content: "";
+  background: #b5482a;
+  height: 3px;
+  width: 100%;
+}
+.analysis-divider[aria-orientation=vertical]:is(:focus-visible,:hover,:active)::before { height: 100%; width: 3px; }
+.analysis-preview {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  background: #b5482a24;
+  border: 2px solid #b5482a;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .analysis-preview { transition: left 90ms, top 90ms, width 90ms, height 90ms; }
+}
+.analysis-preview span {
+  background: #b5482a;
+  color: #fbf9f3;
+  padding: 4px 12px;
+  font: bold 12px "Noto Sans SC", sans-serif;
+}
+[data-panel][data-compact] > header { gap: 4px; padding-inline: 5px; }
+[data-panel][data-compact] > header > span:nth-of-type(2),
+[data-panel][data-compact] .analysis-secondary { display: none; }
+[data-panel][data-compact] > header > span:first-child { letter-spacing: 0; padding-inline: 3px; }
+[data-panel][data-compact] > header h2 { letter-spacing: 0; font-size: 0; }
+[data-panel][data-compact] > header h2::after { content: attr(data-short); font-size: 10px; }
+[data-panel=levels][data-compact] > div > div:first-child { font-size: 9px; }
+[data-panel=levels][data-compact] > div > div:first-child b { font-size: 10px; }
+.analysis-command {
+  border: 1px solid #d9d2c2;
+  background: #fbf9f3;
+  padding: 4px 10px;
+  font-weight: 700;
+  font-size: 11px;
+  color: #2b2722;
+}
+.analysis-command:enabled:hover { border-color: #2b2722; background: #ece6d8; }
+.analysis-command:disabled { opacity: 0.45; }
+.analysis-command.primary { background: #2b2722; color: #fbf9f3; border-color: #2b2722; }
+.analysis-command.primary:enabled:hover { background: #6e675c; }
+.analysis-command:focus-visible, .analysis-divider:focus-visible {
+  outline: 2px solid #b5482a;
+  outline-offset: -2px;
+}

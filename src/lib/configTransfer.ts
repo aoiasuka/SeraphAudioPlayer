@@ -9,6 +9,8 @@
  * 覆盖刚写入数据的竞态，也保证所有 store 水合时读到的已是导入值。
  */
 
+import { ANALYSIS_SETTINGS_VERSION, readLayouts } from "./analysis/layoutProfiles";
+
 export const CONFIG_EXPORT_KIND = "seraph-config";
 export const CONFIG_EXPORT_VERSION = 1;
 const PENDING_IMPORT_KEY = "seraph-config-import-pending";
@@ -227,6 +229,13 @@ export function applyPendingConfigImport(): boolean {
           key,
           JSON.stringify({ state: mergedState, version })
         );
+      } else if (key === ANALYSIS_STATE_KEY) {
+        const rest = { ...imported.state };
+        for (const key of ["customLayout", "layoutMode", "activeId", "panels", "grid", "autoFill", "adaptive", "autoProfile", "presetModes"]) {
+          delete rest[key];
+        }
+        const state = { ...rest, ...readLayouts(imported.state) };
+        window.localStorage.setItem(key, JSON.stringify({ state, version: ANALYSIS_SETTINGS_VERSION }));
       } else {
         window.localStorage.setItem(
           key,

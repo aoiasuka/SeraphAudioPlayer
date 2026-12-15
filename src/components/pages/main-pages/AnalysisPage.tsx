@@ -1,5 +1,5 @@
 import { VISUALIZER_POLL_INTERVAL_MS } from "@/lib/analysis/polling";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   binFreq,
   drawLevelsMeter,
@@ -17,17 +17,6 @@ import {
   type ArchiveColors,
   type SpectrumGeometry,
 } from "@/lib/analysis/render";
-import {
-  DEFAULT_GRID_LAYOUT,
-  GRID_COLS,
-  GRID_ROWS,
-  autoLayout,
-  panelNumber,
-  readingOrder,
-  resolveLayout,
-  type GridLayout,
-  type GridRect,
-} from "@/lib/analysis/gridLayout";
 import { createAnalysisSimulator } from "@/lib/analysis/simulator";
 import {
   applyAnalysisFrame,
@@ -59,13 +48,13 @@ import {
 import { createAnalysisSession, pollVisualizer, visualizerPoller } from "@/lib/analysis/polling";
 import { cn } from "@/lib/utils";
 import {
-  ANALYSIS_PANEL_IDS,
   useAnalysisSettingsStore,
   type AnalysisPanelId,
 } from "@/store/analysisSettings";
 import { usePlayerStore } from "@/store/player";
 import { useImmersiveStore } from "@/store/immersive";
-import { AnalysisLayoutEditor } from "./AnalysisLayoutEditor";
+import { labels, useSplitBoard } from "./AnalysisLayoutEditor";
+import { LayoutLock, LayoutMenu, LayoutNotice } from "./AnalysisLayoutControls";
 
 const POLL_INTERVAL_MS = VISUALIZER_POLL_INTERVAL_MS;
 const PAGE_TRAIL_SLOTS = Math.ceil(280 / POLL_INTERVAL_MS) * 2 + 2;
@@ -74,37 +63,64 @@ const fmt1 = (value: number | null) => (value === null ? "--.-" : value.toFixed(
 
 /** 面板套壳：档案编号 + 标题 + 右侧实时读数位 */
 function Panel({
+  id, onDragStart, compact,
   no,
   title,
   help,
   metaRef,
   metaText,
+  actions,
+  bodyClassName,
+  onToggleSolo,
   className,
   style,
   children,
 }: {
+  id: AnalysisPanelId;
+  onDragStart?: React.PointerEventHandler;
+  compact: boolean;
   no: string;
   help?: string;
   title: string;
   metaRef?: React.MutableRefObject<HTMLSpanElement | null>;
   metaText?: string;
+  actions?: React.ReactNode;
+  bodyClassName?: string;
+  onToggleSolo: () => void;
   className?: string;
   style?: React.CSSProperties;
   children: React.ReactNode;
 }) {
   return (
     <section
+      data-panel={id}
+      data-compact={compact || undefined}
+      onDoubleClick={event => { if ((event.target as Element).closest("canvas")) onToggleSolo(); }}
       style={style}
       className={cn(
-        "relative flex min-h-0 min-w-0 flex-col overflow-hidden border-[1.5px] border-ink bg-card shadow-[3px_3px_0_rgba(43,39,34,0.1)]",
+        "absolute grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-card",
         className
       )}
     >
-      <header className="flex shrink-0 items-center gap-1.5 border-b-[1.5px] border-line px-2 py-1">
+      <header
+        onPointerDown={onDragStart}
+        className="flex shrink-0 select-none items-center gap-1.5 border-b-[1.5px] border-line px-2 py-1"
+        onDoubleClick={(event) => {
+          if (!(event.target as Element).closest("button")) onToggleSolo();
+        }}
+      >
         <span className="shrink-0 bg-ink px-1.5 py-0.5 font-tw text-[9px] font-bold tracking-[2px] text-paper">
           {no}
         </span>
-        <h2 className="truncate font-tw text-[10px] font-bold tracking-[1px] text-ink2">
+        <h2
+          data-short={labels[id]}
+          title={`${title} · 拖动标题调整布局，双击或按 Enter 切换 Solo`}
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.repeat) onToggleSolo();
+          }}
+          className="cursor-pointer truncate font-tw text-[10px] font-bold tracking-[1px] text-ink2 hover:text-stamp focus-visible:outline-stamp"
+        >
           {title}
         </h2>
         {help && (
@@ -122,14 +138,15 @@ function Panel({
             >{help}</span>
           </div>
         )}
-        <span
+        {(metaText || metaRef) && <span
           ref={metaRef}
-          className="ml-auto whitespace-nowrap font-tw text-[10px] font-bold text-brown"
+          className={cn("ml-auto truncate font-tw text-[10px] font-bold text-brown", actions && "min-w-0 shrink-[3]")}
         >
           {metaText ?? ""}
-        </span>
+        </span>}
+        {actions && <div className="ml-auto flex shrink-0 gap-1">{actions}</div>}
       </header>
-      <div className={cn("flex flex-col p-2", help ? "flex-auto justify-evenly" : "min-h-0 flex-1")}>
+      <div className={cn("flex flex-col p-2", help ? "flex-auto justify-evenly" : "min-h-0 flex-1", bodyClassName)}>
         {children}
       </div>
     </section>
@@ -140,10 +157,12 @@ function ModeTab({
   active,
   label,
   onClick,
+  compact,
 }: {
   active: boolean;
   label: string;
   onClick: () => void;
+  compact?: boolean;
 }) {
   return (
     <button
@@ -152,6 +171,7 @@ function ModeTab({
       onClick={onClick}
       className={cn(
         "border-[1.5px] px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] transition-colors",
+        compact && "px-1 py-0 tracking-normal",
         active
           ? "border-ink bg-ink text-paper"
           : "border-line bg-card text-ink2 hover:border-ink hover:text-ink"
@@ -201,44 +221,11 @@ function SettingToggle({
   );
 }
 
-/** 歌词抽屉会改变容器宽度，即使窗口尺寸不变。 */
-function useAnalysisWidth() {
-  const host = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  useEffect(() => {
-    const el = host.current;
-    if (!el) return;
-    const measure = () => setWidth(el.clientWidth || el.getBoundingClientRect().width);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-  return { host, width };
-}
-
-/** custom 网格：GridRect → 内联 grid 定位（Tailwind 动态类名不参与 JIT，走 style） */
-const gridAreaStyle = (rect: GridRect): React.CSSProperties => ({
-  gridColumn: `${rect.x + 1} / span ${rect.w}`,
-  gridRow: `${rect.y + 1} / span ${rect.h}`,
-  minWidth: 0,
-  minHeight: 0,
-});
-
-/** custom 布局容器：12×12 视口分数网格 */
-const GRID_CONTAINER: React.CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: `repeat(${GRID_COLS}, minmax(0,1fr))`,
-  gridTemplateRows: `repeat(${GRID_ROWS}, minmax(0,1fr))`,
-  gap: "0.5rem",
-};
-
 /**
  * 声学分析页：响度（EBU R128）/ 电平（条表·VU）/ 声场 / 频谱 / 瀑布 / 示波器
  * 六仪表。桌面运行时由播放输出的真实样本驱动（get_analysis_frame ~30fps 轮询）；
  * 纯浏览器开发模式回退到内置模拟信号源。面板可见性与显示内容由
- * 声学分析设置（页眉「PANELS」浮层）控制并持久化。
+ * 声学分析设置（页眉「仪表」浮层）控制并持久化。
  */
 export function AnalysisPage() {
   const immersiveOpen = useImmersiveStore((s) => s.isOpen);
@@ -249,56 +236,50 @@ export function AnalysisPage() {
   const sessionId = useMemo(() => createAnalysisSession(), [currentTrackId]);
 
   const settings = useAnalysisSettingsStore();
+  const [menu, setMenu] = useState<"settings" | "layout" | null>(null);
+  const settingsOpen = menu === "settings";
+  const settingsBoxRef = useRef<HTMLDivElement | null>(null);
+  const { panels, levelsMode, fieldMode, spectrogramMode, scopeSplit } = settings;
   const {
-    panels,
-    loudnessTarget,
-    loudnessShowDeviation,
-    levelsMode,
-    levelsShowPeak,
-    levelsShowRms,
-    fieldMode,
-    fieldShowCorrelation,
-    spectrumShowPeakHold,
-    spectrogramMode,
-    scopeSplit,
-    scopeTrigger,
-    fieldQualityMode,
-    layoutMode,
-    customLayout,
+    loudnessTarget, loudnessShowDeviation, levelsShowPeak, levelsShowRms,
+    fieldShowCorrelation, spectrumShowPeakHold, scopeTrigger, fieldQualityMode,
     setPanelVisible,
   } = settings;
+  const [solo, setSolo] = useState<AnalysisPanelId | null>(null);
+  const scrollBeforeSolo = useRef({ top: 0, left: 0 });
+  const { viewport, boardProps, panel, overlay, order } = useSplitBoard(
+    settings.root, settings.setRoot, settings.locked || immersiveOpen, solo
+  );
+  const visibleCount = order.length;
+  const compactLoudness = panel("loudness").compact;
+  const panelProps = (id: AnalysisPanelId) => ({
+    id, ...panel(id),
+    onToggleSolo: () => {
+      if (!solo) scrollBeforeSolo.current = {
+        top: viewport.current?.scrollTop ?? 0, left: viewport.current?.scrollLeft ?? 0,
+      };
+      setSolo(solo === id ? null : id);
+    },
+  });
 
-  const { host, width } = useAnalysisWidth();
-  const wide = width >= 900;
-  const visibleIds = ANALYSIS_PANEL_IDS.filter((id) => panels[id]);
-  const visibleCount = visibleIds.length;
+  useLayoutEffect(() => {
+    if (viewport.current) {
+      viewport.current.scrollTop = solo ? 0 : scrollBeforeSolo.current.top;
+      viewport.current.scrollLeft = solo ? 0 : scrollBeforeSolo.current.left;
+    }
+  }, [solo, viewport]);
 
-  const activeCustom = layoutMode === "custom" ? customLayout : null;
-  const layout = activeCustom ? resolveLayout(activeCustom, visibleIds) : autoLayout(visibleIds);
-  const order = readingOrder(layout, visibleIds);
-  const compactLoudness = wide && width < 1160 && layout.loudness?.w === 3;
-  const numberFor = (id: AnalysisPanelId) => panelNumber(order.indexOf(id));
-  const placeFor = (id: AnalysisPanelId) =>
-    wide ? gridAreaStyle(layout[id]!) : { order: order.indexOf(id) };
+  useEffect(() => {
+    if (!solo || immersiveOpen) return;
+    const exit = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSolo(null);
+    };
+    window.addEventListener("keydown", exit);
+    return () => window.removeEventListener("keydown", exit);
+  }, [solo, immersiveOpen]);
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const settingsBoxRef = useRef<HTMLDivElement | null>(null);
-
-  // 图纸编辑模式：draft 由本组件持有，「完成」才一次性提交 store（避免拖拽中刷 persist）
-  const [editing, setEditing] = useState(false);
-  const [draftLayout, setDraftLayout] = useState<GridLayout>(DEFAULT_GRID_LAYOUT);
-  const startLayoutEdit = () => {
-    setDraftLayout(customLayout ?? DEFAULT_GRID_LAYOUT);
-    setSettingsOpen(false);
-    setEditing(true);
-  };
-  const commitLayoutEdit = () => {
-    settings.setCustomLayout(draftLayout);
-    setEditing(false);
-  };
-  const cancelLayoutEdit = () => setEditing(false);
-
-  const viewRef = useRef(createAnalysisView());
+  // 指针预览会频繁重渲染，历史缓冲和声场缓存只在挂载时分配一次。
+  const [view] = useState(createAnalysisView);
   const colorsRef = useRef<ArchiveColors | null>(null);
   const trailRef = useRef<ScatterTrailSample[]>([]);
   const lastScatterSourceRef = useRef<Float32Array | null>(null);
@@ -306,10 +287,10 @@ export function AnalysisPage() {
   const spectrumGeomRef = useRef<SpectrumGeometry | null>(null);
   const spectrumBgRef = useRef<StaticLayerCache | undefined>(undefined);
   const levelsBgRef = useRef<StaticLayerCache | undefined>(undefined);
-  const fieldCacheRef = useRef(createScatterFrameCache(PAGE_TRAIL_SLOTS));
-  const frameClockRef = useRef(createAnalysisFrameClock());
+  const [fieldCache] = useState(() => createScatterFrameCache(PAGE_TRAIL_SLOTS));
+  const [clock] = useState(createAnalysisFrameClock);
   const [analysisPerformance] = useState(() => createAnalysisPerformance("page"));
-  const fieldQualityRef = useRef(createAdaptiveFieldQuality({ slowDrawMs: 14, mode: fieldQualityMode }));
+  const [fieldQuality] = useState(() => createAdaptiveFieldQuality({ slowDrawMs: 14, mode: fieldQualityMode }));
   const heatCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const spectroCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(
     null
@@ -318,10 +299,10 @@ export function AnalysisPage() {
   const wakeLoopRef = useRef<((spectrumOnly?: boolean, immediate?: boolean) => void) | null>(null);
 
   useEffect(() => {
-    fieldQualityRef.current.setMode(fieldQualityMode);
-    frameClockRef.current.resetDraw();
+    fieldQuality.setMode(fieldQualityMode);
+    clock.resetDraw();
     wakeLoopRef.current?.();
-  }, [fieldQualityMode]);
+  }, [clock, fieldQuality, fieldQualityMode]);
 
   // 设置项经 ref 供渲染循环读取（不重建 rAF 循环）
   const optsRef = useRef({
@@ -348,9 +329,6 @@ export function AnalysisPage() {
   optsRef.current.scopeTrigger = scopeTrigger;
   optsRef.current.visibleCount = visibleCount;
 
-  const editingRef = useRef(false);
-  editingRef.current = editing;
-
   const loudBarCanvas = useRef<HTMLCanvasElement | null>(null);
   const levelsCanvas = useRef<HTMLCanvasElement | null>(null);
   const fieldCanvas = useRef<HTMLCanvasElement | null>(null);
@@ -360,14 +338,13 @@ export function AnalysisPage() {
   const scopeCanvas = useRef<HTMLCanvasElement | null>(null);
 
   const loudMeta = useRef<HTMLSpanElement | null>(null);
-  const fieldMeta = useRef<HTMLSpanElement | null>(null);
   const spectrumMeta = useRef<HTMLSpanElement | null>(null);
   const readouts = useRef<Record<string, HTMLElement | null>>({});
   const setReadout = (key: string) => (el: HTMLElement | null) => {
     readouts.current[key] = el;
   };
 
-  viewRef.current.loud.target = loudnessTarget;
+  view.loud.target = loudnessTarget;
 
   // 画布容器尺寸：ResizeObserver 缓存，渲染循环零 layout 读取
   const sizesRef = useRef(new WeakMap<Element, { w: number; h: number }>());
@@ -391,15 +368,14 @@ export function AnalysisPage() {
   optsRef.current.standby = standby;
 
   useEffect(() => {
-    frameClockRef.current.resetDraw();
-    fieldQualityRef.current.reset();
+    clock.resetDraw();
+    fieldQuality.reset();
     wakeLoopRef.current?.();
-  }, [standby, editing, visibleCount, fieldMode, fieldShowCorrelation, spectrogramMode, levelsMode, levelsShowPeak, levelsShowRms, spectrumShowPeakHold, scopeSplit, scopeTrigger, loudnessTarget]);
+  }, [clock, fieldQuality, standby, solo, visibleCount, fieldMode, fieldShowCorrelation, spectrogramMode, levelsMode, levelsShowPeak, levelsShowRms, spectrumShowPeakHold, scopeSplit, scopeTrigger, loudnessTarget]);
 
   // 数据泵：桌面轮询后端；纯浏览器用模拟器
   useEffect(() => {
-    const view = viewRef.current;
-    if (visibleCount === 0 || editing || immersiveOpen) return undefined;
+    if (visibleCount === 0 || immersiveOpen) return undefined;
     const deliver = (frame: Parameters<typeof applyAnalysisFrame>[1]) => {
       const nowMs = performance.now();
       applyAnalysisFrame(view, frame, nowMs / 1000);
@@ -416,8 +392,8 @@ export function AnalysisPage() {
         deliver, () => ({
           spectrum: panels.spectrum || panels.spectrogram,
           loudness: panels.loudness, levels: panels.levels, field: panels.field, scope: panels.scope,
-          fieldPoints: Math.min(PAGE_FIELD_POINTS, fieldQualityRef.current.current().maxPoints),
-          intervalMs: fieldQualityRef.current.current().dataIntervalMs,
+          fieldPoints: Math.min(PAGE_FIELD_POINTS, fieldQuality.current().maxPoints),
+          intervalMs: fieldQuality.current().dataIntervalMs,
         }), { onPoll: (sample) => analysisPerformance.poll(sample) });
     }
     const simulator = createAnalysisSimulator();
@@ -426,29 +402,28 @@ export function AnalysisPage() {
       read: async () => simulator.next(POLL_INTERVAL_MS / 1000),
       onData: deliver,
     });
-  }, [isPlaying, sessionId, panels.spectrum, panels.spectrogram, panels.loudness, panels.levels, panels.field, panels.scope, visibleCount, editing, immersiveOpen, analysisPerformance]);
+  }, [view, fieldQuality, isPlaying, sessionId, panels.spectrum, panels.spectrogram, panels.loudness, panels.levels, panels.field, panels.scope, visibleCount, immersiveOpen, analysisPerformance]);
 
   // 换曲目：后端通过 sessionId 原子切换会话，前端同步清空显示。
   useEffect(() => {
     if (!currentTrackId) return;
-    resetAnalysisSession(viewRef.current);
-  }, [currentTrackId]);
-
-  // 容器变窄时退出网格编辑。
-  useEffect(() => {
-    if (!wide) setEditing(false);
-  }, [wide]);
+    resetAnalysisSession(view);
+  }, [view, currentTrackId]);
 
   // 设置浮层外点关闭
   useEffect(() => {
-    if (!settingsOpen) return undefined;
+    if (!menu) return;
     const onPointerDown = (event: PointerEvent) => {
-      const box = settingsBoxRef.current;
-      if (box && !box.contains(event.target as Node)) setSettingsOpen(false);
+      if (!settingsBoxRef.current?.contains(event.target as Node)) setMenu(null);
     };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setMenu(null); };
     window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [settingsOpen]);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
 
   // 渲染循环：节流步进弹道学 + 画可见画布 + 刷新数字读数
   useEffect(() => {
@@ -457,7 +432,6 @@ export function AnalysisPage() {
     let forceDraw = true;
     let backgroundKey = "";
     let backgroundNode: HTMLCanvasElement | null = null;
-    const clock = frameClockRef.current;
     let spectrumMs = 0;
     let fieldMs = 0;
     let levelsMs = 0;
@@ -499,13 +473,11 @@ export function AnalysisPage() {
 
     const renderLoop = (nowMs: number) => {
       if (disposed || document.visibilityState === "hidden") return;
-      if (editingRef.current) return; // 图纸模式：冻结仪表渲染，帧预算让给拖拽
       const now = nowMs / 1000;
       const opts = optsRef.current;
       if (opts.visibleCount === 0) return;
-      const view = viewRef.current;
       const colors = (colorsRef.current ??= resolveArchiveColors());
-      const qualityProfile = fieldQualityRef.current.current();
+      const qualityProfile = fieldQuality.current();
       const targetIntervalMs = clock.interval();
       const due = forceDraw || clock.due(nowMs);
 
@@ -566,7 +538,7 @@ export function AnalysisPage() {
           trail,
           opts.fieldShowCorrelation,
           {
-            cache: fieldCacheRef.current,
+            cache: fieldCache,
             maxPoints: pageMaxPoints,
             trailFrames: PAGE_TRAIL_SLOTS,
             trailMs: Math.min(280, qualityProfile.trailMs),
@@ -630,7 +602,7 @@ export function AnalysisPage() {
       });
 
       if (!opts.standby && view.hasData && !wasForced) {
-        fieldQualityRef.current.record({
+        fieldQuality.record({
           drawMs: performance.now() - drawStart,
           frameGapMs,
           targetIntervalMs,
@@ -642,7 +614,7 @@ export function AnalysisPage() {
         nowMs, refreshIntervalMs: targetIntervalMs, targetIntervalMs, frameGapMs,
         drawMs: performance.now() - drawStart, spectrumMs, fieldMs, levelsMs,
         tier: qualityProfile.tier, pixelRatio: dynRatio, points: Math.min(pageMaxPoints, view.stereo.count),
-        cacheHits: fieldCacheRef.current.hits, cacheMisses: fieldCacheRef.current.misses,
+        cacheHits: fieldCache.hits, cacheMisses: fieldCache.misses,
       });
 
       updateSpectrumCursorMeta(view);
@@ -678,10 +650,6 @@ export function AnalysisPage() {
           loudMeta.current.textContent =
             dev === null ? "" : `Δ TARGET ${dev >= 0 ? "+" : ""}${dev.toFixed(1)} LU`;
         }
-        if (fieldMeta.current) {
-          const corr = view.stereo.corr;
-          fieldMeta.current.textContent = `ρ ${corr >= 0 ? "+" : ""}${corr.toFixed(2)}`;
-        }
       }
       const decaying = trail.length > 0 || view.peakHoldDb.some((value) => value > SPECTRUM_DB_FLOOR + 0.15)
         || view.levels.l.holdDb > LEVEL_DB_FLOOR + 0.15 || view.levels.r.holdDb > LEVEL_DB_FLOOR + 0.15;
@@ -696,13 +664,13 @@ export function AnalysisPage() {
     };
     const onVisibilityChange = () => {
       clock.reset();
-      fieldQualityRef.current.reset();
+      fieldQuality.reset();
       forceDraw = true;
       requestFrame();
     };
     const onResize = () => {
       clock.reset();
-      fieldQualityRef.current.reset();
+      fieldQuality.reset();
       wakeLoopRef.current?.();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -716,67 +684,39 @@ export function AnalysisPage() {
       window.removeEventListener("resize", onResize);
       clock.cancel();
     };
-  }, [immersiveOpen, analysisPerformance]);
-
-  const narrowPanel = "min-h-[280px] shrink-0";
+  }, [view, fieldCache, clock, fieldQuality, immersiveOpen, analysisPerformance]);
 
   return (
-    <div ref={host} className="relative flex min-h-0 flex-1 flex-col gap-3">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <header className="relative z-10 shrink-0">
         <span className="file-tab">FILE — ANALYSIS SUITE</span>
-        <div className="folder-card flex items-center gap-3 whitespace-nowrap px-4 py-2">
+        <div className="folder-card flex min-h-[48px] flex-wrap items-center gap-3 whitespace-nowrap px-4 py-2">
           <h1 className="mr-auto font-serif text-[22px] font-black leading-none text-ink">声学分析</h1>
-          {standby && !editing && (
+          {standby && (
             <span title="播放后实时运行" className="border border-dashed border-brown px-2 py-0.5 font-tw text-[10px] font-bold tracking-wider text-brown">
               待机 HOLD
             </span>
           )}
           <div
             ref={settingsBoxRef}
-            className="relative flex items-center gap-1.5"
+            className="relative flex max-w-full flex-wrap items-center gap-1.5"
           >
-            {editing ? (
-              <>
-                <span className="hidden border-[1.5px] border-dashed border-brown px-2 py-0.5 font-tw text-[9px] font-bold tracking-[1px] text-brown xl:inline">
-                  BLUEPRINT · 拖拽标题移动 · 右下角缩放 · ESC 退出
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDraftLayout({ ...DEFAULT_GRID_LAYOUT })}
-                  className="border-[1.5px] border-line bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
-                >
-                  恢复默认布局
-                </button>
-                <button
-                  type="button"
-                  onClick={cancelLayoutEdit}
-                  className="border-[1.5px] border-line bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={commitLayoutEdit}
-                  className="border-[1.5px] border-ink bg-ink px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-paper transition-colors hover:bg-ink2"
-                >
-                  完成 ✓
-                </button>
-              </>
-            ) : null}
-            {!editing && wide && visibleCount > 0 ? (
+            {!solo && <LayoutMenu open={menu === "layout"} close={() => setMenu(null)}
+              toggle={() => setMenu(menu === "layout" ? null : "layout")} />}
+            {solo && (
               <button
                 type="button"
-                onClick={startLayoutEdit}
-                className="border-[1.5px] border-ink bg-card px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] text-ink transition-colors hover:bg-paper2"
+                onClick={() => setSolo(null)}
+                className="border border-ink bg-ink px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-wider text-paper hover:bg-ink2"
               >
-                LAYOUT 布局
+                退出 SOLO · ESC
               </button>
-            ) : null}
-            {editing ? null : (
+            )}
+            {solo ? null : (
               <button
                 type="button"
                 aria-expanded={settingsOpen}
-                onClick={() => setSettingsOpen((open) => !open)}
+                onClick={() => setMenu(settingsOpen ? null : "settings")}
                 className={cn(
                   "border-[1.5px] px-2.5 py-0.5 font-tw text-[10px] font-bold tracking-[1.5px] transition-colors",
                   settingsOpen
@@ -784,11 +724,12 @@ export function AnalysisPage() {
                     : "border-ink bg-card text-ink hover:bg-paper2"
                 )}
               >
-                PANELS 面板设置
+                仪表 ▾
               </button>
             )}
+            {!solo && <LayoutLock />}
             {settingsOpen ? (
-              <div className="absolute right-0 top-8 z-40 max-h-[70vh] w-[300px] overflow-y-auto border-[1.5px] border-ink bg-card p-3 shadow-[4px_4px_0_rgba(43,39,34,0.18)]">
+              <div className="absolute right-0 top-8 z-40 max-h-[min(60vh,460px)] w-[300px] overflow-y-auto border-[1.5px] border-ink bg-card p-3 shadow-[4px_4px_0_rgba(43,39,34,0.18)]">
                 <p className="mb-2 border-b-[1.5px] border-line pb-1.5 font-tw text-[10px] font-bold tracking-[2px] text-ink2">
                   ANALYSIS SETTINGS · 显示内容
                 </p>
@@ -912,7 +853,7 @@ export function AnalysisPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={settings.resetAnalysisSettings}
+                  onClick={() => settings.resetAnalysisSettings(true)}
                   className="mt-3 w-full border-[1.5px] border-line px-2 py-1 font-tw text-[10px] font-bold tracking-[1.5px] text-ink2 transition-colors hover:border-ink hover:text-ink"
                 >
                   恢复默认设置
@@ -923,33 +864,21 @@ export function AnalysisPage() {
         </div>
       </header>
 
-      {visibleCount === 0 ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center border-[1.5px] border-dashed border-line">
-          <p className="font-tw text-[11px] font-bold tracking-[1px] text-ink3">
-            全部面板已隐藏 —— 在右上角「PANELS 面板设置」中重新开启
-          </p>
-        </div>
-      ) : editing && wide ? (
-        <AnalysisLayoutEditor
-          layout={draftLayout}
-          visible={visibleIds}
-          onChange={setDraftLayout}
-          onRequestCancel={cancelLayoutEdit}
-        />
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div
-            style={wide ? GRID_CONTAINER : undefined}
-            className={wide ? "h-full min-h-[444px]" : "flex flex-col gap-3 pr-1"}
-          >
+      <LayoutNotice />
+      <div ref={viewport} className="min-h-0 min-w-0 flex-1 overflow-auto">
+        {visibleCount === 0 ? (
+          <div className="flex h-full items-center justify-center border border-dashed border-line text-xs text-ink3">
+            全部面板已隐藏，请从右上角「仪表」恢复
+          </div>
+        ) : (
+          <div {...boardProps}>
             {panels.loudness ? (
               <Panel
-                no={numberFor("loudness")}
+                {...panelProps("loudness")}
                 title="LOUDNESS · 响度"
                 metaRef={loudMeta}
-                style={placeFor("loudness")}
                 help="积分仅累计本次页面内响度仪表开启时的播放片段。切换曲目后重新累计。"
-                className={cn("overflow-y-auto", compactLoudness && "[&>header>span:last-child]:hidden")}
+                className="overflow-y-auto grid-rows-[auto_minmax(min-content,1fr)]"
               >
                 <div className="grid grid-cols-3 gap-1 whitespace-nowrap border-b border-line pb-1.5 text-center font-tw font-bold text-ink3">
                   {([
@@ -964,7 +893,9 @@ export function AnalysisPage() {
                         ref={setReadout(key)}
                         className={cn(
                           "flex h-[clamp(32px,2.5vw,44px)] items-center leading-none tabular-nums",
-                          key === "loudI" ? "text-[clamp(29px,2vw,40px)] text-stamp" : "text-[clamp(21px,1.4vw,27px)] text-ink"
+                          key === "loudI"
+                            ? compactLoudness ? "text-[21px] text-stamp" : "text-[clamp(29px,2vw,40px)] text-stamp"
+                            : compactLoudness ? "text-[17px] text-ink" : "text-[clamp(21px,1.4vw,27px)] text-ink"
                         )}
                       >--.-</span>
                       <span className="text-[9px] tracking-wider">{unit}</span>
@@ -1028,13 +959,11 @@ export function AnalysisPage() {
 
             {panels.levels ? (
               <Panel
-                no={numberFor("levels")}
+                {...panelProps("levels")}
                 title="LEVELS · 电平表"
                 metaText={
                   levelsMode === "vu" ? "VU · 0VU = -18 dBFS" : "dBFS · PEAK+RMS"
                 }
-                style={placeFor("levels")}
-                className={cn(!wide && narrowPanel)}
               >
                 <div className="flex flex-wrap items-center justify-between gap-1 pb-1 font-tw text-[10px] font-bold text-ink3">
                   <span>
@@ -1079,7 +1008,7 @@ export function AnalysisPage() {
                       onClick={() => settings.setLevelsMode("vu")}
                     />
                   </div>
-                  <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
+                  <span className="analysis-secondary truncate font-tw text-[9px] tracking-[1px] text-ink3">
                     {levelsMode === "vu"
                       ? "300MS 表针弹道 · 超 0VU 亮灯"
                       : "PEAK / RMS 分行 · 保持 1.4S"}
@@ -1088,52 +1017,12 @@ export function AnalysisPage() {
               </Panel>
             ) : null}
 
-            {/* 声场（近方形，极坐标不变形） */}
-            {panels.field ? (
-              <Panel
-                no={numberFor("field")}
-                title="SOUND FIELD · 声场"
-                metaRef={fieldMeta}
-                style={placeFor("field")}
-                className={cn(!wide && narrowPanel)}
-              >
-                <div ref={observeBox} className="relative min-h-0 flex-1">
-                  <canvas ref={fieldBackgroundCanvas} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" />
-                  <canvas
-                    ref={fieldCanvas}
-                    className="absolute inset-0 h-full w-full"
-                    role="img"
-                    aria-label="立体声声场散点与相关度表"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div className="flex gap-1.5">
-                    <ModeTab
-                      active={fieldMode === "polar"}
-                      label="POLAR"
-                      onClick={() => settings.setFieldMode("polar")}
-                    />
-                    <ModeTab
-                      active={fieldMode === "lissajous"}
-                      label="LISSAJOUS"
-                      onClick={() => settings.setFieldMode("lissajous")}
-                    />
-                  </div>
-                  <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
-                    ρ&gt;0 同相 · ρ&lt;0 反相
-                  </span>
-                </div>
-              </Panel>
-            ) : null}
-
-            {/* 频谱：右区首位大幅面 */}
+            {/* 频谱 */}
             {panels.spectrum ? (
               <Panel
-                no={numberFor("spectrum")}
+                {...panelProps("spectrum")}
                 title="SPECTRUM · 频谱"
                 metaRef={spectrumMeta}
-                style={placeFor("spectrum")}
-                className={cn(!wide && "min-h-[300px] shrink-0")}
               >
                 <div ref={observeBox} className="relative min-h-0 flex-1">
                   <canvas
@@ -1174,14 +1063,39 @@ export function AnalysisPage() {
               </Panel>
             ) : null}
 
+            {/* 频谱瀑布 */}
+            {panels.spectrogram ? (
+              <Panel
+                {...panelProps("spectrogram")}
+                title="SPECTROGRAM · 频谱瀑布"
+                bodyClassName="py-0"
+                metaText={spectrogramMode === "ridge"
+                  ? `窗口 ≈${HISTORY_WINDOW_SEC.toFixed(1)}S · ${HISTORY_ROWS} 帧 × ${ANALYSIS_BIN_COUNT} 频点`
+                  : "色带：纸 → 浅褐 → 棕 → 印章红 → 墨"}
+                actions={<>
+                  <ModeTab compact active={spectrogramMode === "ridge"} label="RIDGE" onClick={() => settings.setSpectrogramMode("ridge")} />
+                  <ModeTab compact active={spectrogramMode === "heat"} label="HEAT" onClick={() => settings.setSpectrogramMode("heat")} />
+                </>}
+              >
+                <div ref={observeBox} className="relative min-h-0 flex-1">
+                  <canvas
+                    ref={cascadeCanvas}
+                    className="absolute inset-0 h-full w-full"
+                    role="img"
+                    aria-label="频谱瀑布：山脊模式为逐帧频谱线堆叠，热图模式为时间-频率能量色图"
+                  />
+                </div>
+              </Panel>
+            ) : null}
+
             {/* 示波器：时间域波形 */}
             {panels.scope ? (
               <Panel
-                no={numberFor("scope")}
+                {...panelProps("scope")}
                 title="OSCILLOSCOPE · 示波器"
-                metaText={scopeTrigger ? "≈21MS 窗 · 锁相" : "≈43MS 窗 · 走带"}
-                style={placeFor("scope")}
-                className={cn(!wide && "min-h-[220px] shrink-0")}
+                actions={<ModeTab compact active={scopeSplit} label={scopeSplit ? "分离" : "叠加"}
+                  onClick={() => settings.setScopeSplit(!scopeSplit)} />}
+                metaText={scopeTrigger ? "21MS 锁相" : "43MS 走带"}
               >
                 <div ref={observeBox} className="relative min-h-0 flex-1">
                   <canvas
@@ -1194,46 +1108,32 @@ export function AnalysisPage() {
               </Panel>
             ) : null}
 
-            {/* 频谱瀑布 */}
-            {panels.spectrogram ? (
+            {/* 声场（近方形，极坐标不变形） */}
+            {panels.field ? (
               <Panel
-                no={numberFor("spectrogram")}
-                title="SPECTROGRAM · 频谱瀑布"
-                style={placeFor("spectrogram")}
-                className={cn(!wide && narrowPanel)}
+                {...panelProps("field")}
+                title="SOUND FIELD · 声场"
+                bodyClassName="p-0"
+                actions={<>
+                  <ModeTab compact active={fieldMode === "polar"} label="POLAR" onClick={() => settings.setFieldMode("polar")} />
+                  <ModeTab compact active={fieldMode === "lissajous"} label="LISSAJOUS" onClick={() => settings.setFieldMode("lissajous")} />
+                </>}
               >
                 <div ref={observeBox} className="relative min-h-0 flex-1">
+                  <canvas ref={fieldBackgroundCanvas} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" />
                   <canvas
-                    ref={cascadeCanvas}
+                    ref={fieldCanvas}
                     className="absolute inset-0 h-full w-full"
                     role="img"
-                    aria-label="频谱瀑布：山脊模式为逐帧频谱线堆叠，热图模式为时间-频率能量色图"
+                    aria-label={fieldShowCorrelation ? "立体声声场散点与相关度表" : "立体声声场散点"}
                   />
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div className="flex gap-1.5">
-                    <ModeTab
-                      active={spectrogramMode === "ridge"}
-                      label="RIDGE"
-                      onClick={() => settings.setSpectrogramMode("ridge")}
-                    />
-                    <ModeTab
-                      active={spectrogramMode === "heat"}
-                      label="HEAT"
-                      onClick={() => settings.setSpectrogramMode("heat")}
-                    />
-                  </div>
-                  <span className="truncate font-tw text-[9px] tracking-[1px] text-ink3">
-                    {spectrogramMode === "ridge"
-                      ? `窗口 ≈${HISTORY_WINDOW_SEC.toFixed(1)}S · ${HISTORY_ROWS} 帧 × ${ANALYSIS_BIN_COUNT} 频点`
-                      : "色带：纸 → 浅褐 → 棕 → 印章红 → 墨"}
-                  </span>
                 </div>
               </Panel>
             ) : null}
+            {overlay}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

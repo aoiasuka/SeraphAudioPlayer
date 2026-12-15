@@ -87,7 +87,6 @@ const LOG_MIN = Math.log10(FREQ_MIN);
 const LOG_MAX = Math.log10(FREQ_MAX);
 const TW9 = '9px "Courier Prime","Courier New",monospace';
 const TW10 = 'bold 10px "Courier Prime","Courier New",monospace';
-const TW11 = '11px "Courier Prime","Courier New",monospace';
 
 const freqToX = (logF: number, x0: number, x1: number) =>
   x0 + ((logF - LOG_MIN) / (LOG_MAX - LOG_MIN)) * (x1 - x0);
@@ -555,7 +554,15 @@ const TRAIL_ALPHA = [0.8, 0.5, 0.34, 0.22, 0.14, 0.08];
 const PAGE_TRAIL_DECAY_BASE = 0.65;
 const PAGE_TRAIL_INTERVAL_MS = 1000 / 30;
 const PAGE_TRAIL_MIN_ALPHA = 0.02;
-const CORRELATION_HEIGHT = 24;
+const CORRELATION_WIDTH = 48;
+
+function correlationScale(w: number, h: number) {
+  return { x: w - CORRELATION_WIDTH + 10, top: 12, bottom: h - 25 };
+}
+
+function lissajousRadius(width: number, height: number) {
+  return Math.max(10, Math.min(width, height) / 2 - 7);
+}
 
 export interface SoundFieldRenderOptions {
   cache?: ScatterFrameCache;
@@ -575,14 +582,13 @@ function drawSoundFieldBg(
   mode: SoundFieldMode,
   showCorrelation: boolean
 ) {
-  const corrH = showCorrelation ? CORRELATION_HEIGHT : 0;
-  const mainH = h - corrH;
-  if (mainH < 40) return;
+  const plotW = w - (showCorrelation ? CORRELATION_WIDTH : 0);
+  if (h < 40 || plotW < 40) return;
 
   if (mode === "polar") {
-    const cx = w / 2;
-    const cy = mainH - 10;
-    const radius = Math.max(10, Math.min(w * 0.42, mainH - 26));
+    const cx = plotW / 2;
+    const cy = h - 10;
+    const radius = Math.max(10, Math.min(plotW * 0.42, h - 26));
     ctx.strokeStyle = colors.ink;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
@@ -634,9 +640,9 @@ function drawSoundFieldBg(
     ctx.fillStyle = colors.ink3;
     ctx.fillText("MONO", cx, cy - radius - 8);
   } else {
-    const cx = w / 2;
-    const cyc = mainH / 2 + 2;
-    const size = Math.max(10, Math.min(w, mainH) / 2 - 18);
+    const cx = plotW / 2;
+    const cyc = h / 2;
+    const size = lissajousRadius(plotW, h);
     ctx.strokeStyle = colors.ink;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
@@ -661,25 +667,28 @@ function drawSoundFieldBg(
     ctx.fillText("+R", cx + size / 2 + 12, cyc - size / 2 - 6);
   }
 
-  if (!showCorrelation) return;
-  const y0 = h - corrH + 4;
-  const bx0 = 86;
-  const bx1 = w - 56;
-  if (bx1 <= bx0) return;
-  ctx.font = TW9;
-  ctx.textAlign = "left";
-  ctx.fillStyle = colors.ink3;
-  ctx.fillText("CORRELATION 相关", 2, y0 + 8);
+  if (!showCorrelation || h < 64) return;
+  const { x, top, bottom } = correlationScale(w, h);
   ctx.strokeStyle = colors.line;
   ctx.lineWidth = 1;
-  ctx.strokeRect(bx0, y0, bx1 - bx0, 10);
-  ctx.strokeStyle = colors.ink3;
-  for (const tick of [-1, -0.5, 0, 0.5, 1]) {
-    const x = lerp(bx0, bx1, (tick + 1) / 2);
+  ctx.beginPath();
+  ctx.moveTo(plotW + 0.5, 0);
+  ctx.lineTo(plotW + 0.5, h);
+  ctx.stroke();
+  ctx.strokeRect(x, top, 10, bottom - top);
+  ctx.font = TW10;
+  ctx.textAlign = "left";
+  for (const tick of [1, 0.5, 0, -0.5, -1]) {
+    const y = lerp(top, bottom, (1 - tick) / 2);
+    ctx.strokeStyle = tick === 0 ? colors.ink : colors.ink3;
     ctx.beginPath();
-    ctx.moveTo(x, y0 + 10);
-    ctx.lineTo(x, y0 + 14);
+    ctx.moveTo(tick === 0 ? x - 3 : x + 10, y);
+    ctx.lineTo(x + 14, y);
     ctx.stroke();
+    if (Number.isInteger(tick)) {
+      ctx.fillStyle = tick < 0 ? colors.stamp : colors.ink2;
+      ctx.fillText(tick === 1 ? "+1" : String(tick), x + 17, y + 3);
+    }
   }
 }
 
@@ -702,17 +711,16 @@ function drawSoundFieldPoints(
   highlightPeakEdge: boolean,
   dedup?: { map: Uint16Array; token: number; backingW: number; backingH: number }
 ) {
-  const corrH = showCorrelation ? CORRELATION_HEIGHT : 0;
-  const mainH = h - corrH;
-  if (mainH < 40 || pts.length < 2) return;
+  const plotW = w - (showCorrelation ? CORRELATION_WIDTH : 0);
+  if (h < 40 || plotW < 40 || pts.length < 2) return;
   const totalPairs = pts.length >> 1;
   const drawLimit = Math.min(totalPairs, Math.max(1, maxPoints));
   const stride = totalPairs > drawLimit ? totalPairs / drawLimit : 1;
 
   if (mode === "polar") {
-    const cx = w / 2;
-    const cy = mainH - 10;
-    const radius = Math.max(10, Math.min(w * 0.42, mainH - 26));
+    const cx = plotW / 2;
+    const cy = h - 10;
+    const radius = Math.max(10, Math.min(plotW * 0.42, h - 26));
     const dot = pageFieldPointSize(radius);
     ctx.fillStyle = colors.ink;
     for (let sampleIdx = 0; sampleIdx < drawLimit; sampleIdx += 1) {
@@ -741,11 +749,11 @@ function drawSoundFieldPoints(
       if (hot) ctx.fillStyle = colors.ink;
     }
   } else {
-    const cx = w / 2;
-    const cyc = mainH / 2 + 2;
-    const size = Math.max(10, Math.min(w, mainH) / 2 - 18);
+    const cx = plotW / 2;
+    const cyc = h / 2;
+    const size = lissajousRadius(plotW, h);
     const dot = pageFieldPointSize(size);
-    const maxDiamond = Math.max(0, size - dot * 0.5);
+    const maxDiamond = size - dot;
     ctx.fillStyle = colors.ink;
     for (let sampleIdx = 0; sampleIdx < drawLimit; sampleIdx += 1) {
       const pairIndex = stride === 1 ? sampleIdx : Math.floor(sampleIdx * stride);
@@ -753,11 +761,15 @@ function drawSoundFieldPoints(
       if (k + 1 >= pts.length) break;
       const left = pts[k]!;
       const right = pts[k + 1]!;
-      const gx = ((right - left) / Math.SQRT2 / 1.35) * size;
-      const gy = ((left + right) / Math.SQRT2 / 1.35) * size;
-      if (Math.abs(gx) + Math.abs(gy) > maxDiamond) continue;
-      const x = cx + gx - dot / 2;
-      const y = cyc - gy - dot / 2;
+      const gx = (right - left) / 2;
+      const gy = (left + right) / 2;
+      // 同一增益保持相位方向。半径映射到 r^0.62，强信号沿原方向收至菱形边缘。
+      const r = Math.hypot(gx, gy);
+      const gain = r === 0 ? 0 : maxDiamond * Math.min(
+        Math.pow(r, 0.62) / r, 1 / (Math.abs(gx) + Math.abs(gy))
+      );
+      const x = cx + gx * gain - dot / 2;
+      const y = cyc - gy * gain - dot / 2;
       if (dedup) {
         const px = Math.round(x * scaleX);
         const py = Math.round(y * scaleY);
@@ -783,24 +795,37 @@ export function drawSoundField(
   options: SoundFieldRenderOptions = {}
 ) {
   ctx.clearRect(0, 0, w, h);
-  const corrH = showCorrelation ? CORRELATION_HEIGHT : 0;
-  const mainH = h - corrH;
-  if (mainH < 40) return;
+  const plotW = w - (showCorrelation ? CORRELATION_WIDTH : 0);
+  if (h < 40 || plotW < 40) return;
 
   const transform = ctx.getTransform();
   const scaleX = transform.a || 1;
   const scaleY = transform.d || 1;
-  const cache = options.cache;
   const maxPoints = options.maxPoints ?? Number.MAX_SAFE_INTEGER;
   const dynRatio = options.dynamicPixelRatio && options.dynamicPixelRatio > 0
     ? options.dynamicPixelRatio : Math.min(scaleX, scaleY);
   const dynScaleX = Math.min(scaleX, dynRatio);
   const dynScaleY = Math.min(scaleY, dynRatio);
-  if (cache) configureScatterFrameCache(cache, w, h, dynScaleX, dynScaleY);
+  if (options.cache) configureScatterFrameCache(options.cache, w, h, dynScaleX, dynScaleY);
+  // 极坐标的峰值高亮需要两套槽位，丽萨如可直接复用上一帧。大画布槽位不足时直接绘制余晖。
+  const cache = mode === "lissajous" && options.cache && options.cache.maxSlots < 3
+    ? undefined : options.cache;
+  const slotsPerFrame = mode === "polar" ? 2 : 1;
+  const requestedFrames = Math.max(1, options.trailFrames ?? TRAIL_ALPHA.length);
   const maxTrailFrames = cache
-    ? Math.min(Math.max(1, Math.floor(cache.maxSlots / 2)), Math.max(1, options.trailFrames ?? TRAIL_ALPHA.length))
-    : Math.max(1, options.trailFrames ?? TRAIL_ALPHA.length);
+    ? Math.min(Math.max(1, Math.floor(cache.maxSlots / slotsPerFrame)), requestedFrames)
+    : requestedFrames;
   const nowMs = options.nowMs;
+  // 仅给历史墨迹罩一层半透明纸色。动态层的空白区域保持透明，底图和最新帧仍然清晰。
+  const fadeHistory = () => {
+    if (mode !== "lissajous") return;
+    ctx.save();
+    ctx.globalCompositeOperation = "source-atop";
+    ctx.globalAlpha = 0.24;
+    ctx.fillStyle = colors.card;
+    ctx.fillRect(0, 0, plotW, h);
+    ctx.restore();
+  };
 
   if (options.background !== false && cache) {
     const bgKey = `${w.toFixed(2)}x${h.toFixed(2)}|${scaleX.toFixed(4)}x${scaleY.toFixed(4)}|${mode}|${showCorrelation}|${colors.ink}|${colors.line}`;
@@ -831,7 +856,7 @@ export function drawSoundField(
     const latest = timedSlice[timedSlice.length - 1]!;
     const history = timedSlice.slice(0, -1);
     const getSlot = (sample: ScatterTrailSample, index: number) => {
-      const highlightPeakEdge = index === timedSlice.length - 1;
+      const highlightPeakEdge = mode === "polar" && index === timedSlice.length - 1;
       const styleKey = `${mode}|${showCorrelation}|${highlightPeakEdge ? 1 : 0}|${colors.ink}|${colors.stamp}`;
       return getOrRenderScatterSlot(
         cache,
@@ -873,6 +898,7 @@ export function drawSoundField(
         if (historyCanvas) {
           ctx.globalAlpha = decayFactor;
           ctx.drawImage(historyCanvas, 0, 0, w, h);
+          fadeHistory();
         }
       }
       if (latest.points.length) {
@@ -905,7 +931,8 @@ export function drawSoundField(
       }
       if (alpha < PAGE_TRAIL_MIN_ALPHA) continue;
 
-      const highlightPeakEdge = age === 0;
+      if (age === 0 && g > start) fadeHistory();
+      const highlightPeakEdge = mode === "polar" && age === 0;
       const styleKey = `${mode}|${showCorrelation}|${highlightPeakEdge ? 1 : 0}|${colors.ink}|${colors.stamp}`;
       ctx.globalAlpha = alpha;
       const layerCanvas = cache
@@ -932,27 +959,18 @@ export function drawSoundField(
     ctx.restore();
   }
 
-  // 相关度动态指示条与数值
-  if (!showCorrelation) return;
-  const corr = view.stereo.corr;
-  const y0 = h - corrH + 4;
-  const bx0 = 86;
-  const bx1 = w - 56;
-  if (bx1 <= bx0) return;
-  const midX = (bx0 + bx1) / 2;
-  const corrX = lerp(bx0, bx1, (clamp(corr, -1, 1) + 1) / 2);
+  if (!showCorrelation || h < 64) return;
+  const corr = clamp(view.stereo.corr, -1, 1);
+  const { x, top, bottom } = correlationScale(w, h);
+  const midY = (top + bottom) / 2;
+  const corrY = lerp(top, bottom, (1 - corr) / 2);
   ctx.fillStyle = corr >= 0 ? hexAlpha(colors.ink, 0.78) : hexAlpha(colors.stamp, 0.9);
-  ctx.fillRect(Math.min(midX, corrX), y0 + 2, Math.abs(corrX - midX), 6);
-  ctx.strokeStyle = colors.ink;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(midX, y0 - 2);
-  ctx.lineTo(midX, y0 + 12);
-  ctx.stroke();
-  ctx.font = TW11;
-  ctx.textAlign = "right";
+  ctx.fillRect(x + 2, Math.min(midY, corrY), 6, Math.abs(corrY - midY));
+  ctx.fillRect(x - 2, corrY - 1, 14, 2);
+  ctx.font = TW10;
+  ctx.textAlign = "center";
   ctx.fillStyle = corr < 0 ? colors.stamp : colors.ink;
-  ctx.fillText(`${corr >= 0 ? "+" : ""}${corr.toFixed(2)}`, w - 8, y0 + 9);
+  ctx.fillText(`ρ${corr >= 0 ? "+" : ""}${corr.toFixed(2)}`, w - CORRELATION_WIDTH / 2, h - 7);
 }
 
 // ============================================================
@@ -968,6 +986,7 @@ function drawFrequencyLabels(ctx: CanvasRenderingContext2D, width: number, heigh
   ctx.textAlign = "center";
   ctx.fillStyle = colors.ink2;
   for (const freq of SPECTRUM_MAJOR) {
+    if (width < 360 && (freq === 50 || freq === 10000)) continue;
     ctx.fillText(formatFreq(freq), freqToX(Math.log10(freq), x0, x1), height - 4);
   }
 }

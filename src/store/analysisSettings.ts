@@ -2,59 +2,40 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { FieldQualityMode } from "@/lib/analysis/fieldDensity";
 import type { SoundFieldMode, SpectrogramMode } from "@/lib/analysis/render";
-import { sanitizeGridLayout, type GridLayout } from "@/lib/analysis/gridLayout";
+import { meterIds, show, visibility, type MeterId, type LayoutNode } from "@/lib/analysis/splitTree";
+import {
+  ANALYSIS_SETTINGS_VERSION, presets, profileOf, readLayouts, type NamedLayout, type Profile,
+} from "@/lib/analysis/layoutProfiles";
 
-/** 声学分析六仪表面板 id（NO.01–NO.06） */
-export type AnalysisPanelId =
-  | "loudness"
-  | "levels"
-  | "field"
-  | "spectrum"
-  | "scope"
-  | "spectrogram";
-
+export type AnalysisPanelId = MeterId;
 export type LevelsDisplayMode = "bar" | "vu";
 
-/** auto = 智能补位布局（v0.4.7 语义）；custom = 用户在编辑模式拖拽定制的 12×12 网格 */
-export type AnalysisLayoutMode = "auto" | "custom";
+export const ANALYSIS_PANEL_IDS = meterIds;
 
-export const ANALYSIS_PANEL_IDS: AnalysisPanelId[] = [
-  "loudness",
-  "levels",
-  "field",
-  "spectrum",
-  "scope",
-  "spectrogram",
-];
-
-interface AnalysisSettingsData {
-  /** 面板可见性（模块级开关） */
-  panels: Record<AnalysisPanelId, boolean>;
+interface Snapshot extends Profile {
+  activePresetId: string;
+  layouts: NamedLayout[];
+}
+interface AnalysisSettingsData extends Snapshot {
+  schemaVersion: 2;
+  locked: boolean;
+  panels: Record<MeterId, boolean>;
+  warning: string;
   /** 响度目标制（-14 流媒体 / -16 播客 / -23 EBU / -9 母带） */
   loudnessTarget: number;
   /** 响度目标偏差标尺行 */
   loudnessShowDeviation: boolean;
-  /** 电平表显示模式：分行条表 / 模拟 VU 表 */
-  levelsMode: LevelsDisplayMode;
   /** 条表模式下的 PEAK / RMS 行开关 */
   levelsShowPeak: boolean;
   levelsShowRms: boolean;
-  fieldMode: SoundFieldMode;
-  /** 声场面板底部的相关度表 */
+  /** 声场面板右侧的相关度表 */
   fieldShowCorrelation: boolean;
   /** 频谱峰值保持虚线 */
   spectrumShowPeakHold: boolean;
-  spectrogramMode: SpectrogramMode;
-  /** 示波器 L/R 分离显示（关闭 = 叠加） */
-  scopeSplit: boolean;
   /** 示波器零交叉触发对齐（稳定周期波形） */
   scopeTrigger: boolean;
   /** 声场渲染画质模式：自动自适应 / 高画质 / 均衡 / 节能 */
   fieldQualityMode: FieldQualityMode;
-  /** 宽屏布局模式：自动补位 / 用户自定义网格 */
-  layoutMode: AnalysisLayoutMode;
-  /** 自定义 12×12 网格布局（六面板 rect；隐藏面板的位置也保留） */
-  customLayout: GridLayout | null;
 }
 
 interface AnalysisSettingsState extends AnalysisSettingsData {
@@ -71,38 +52,30 @@ interface AnalysisSettingsState extends AnalysisSettingsData {
   setScopeSplit: (value: boolean) => void;
   setScopeTrigger: (value: boolean) => void;
   setFieldQualityMode: (mode: FieldQualityMode) => void;
-  /** 提交编辑模式的布局（同时切到 custom 模式） */
-  setCustomLayout: (layout: GridLayout) => void;
-  /** 回到自动布局（保留 customLayout 以便再次切回） */
-  setLayoutMode: (mode: AnalysisLayoutMode) => void;
-  resetAnalysisSettings: () => void;
+  selectLayout: (id: string) => void;
+  saveLayout: (name: string) => void;
+  setRoot: (root: LayoutNode) => void;
+  toggleLock: () => void;
+  past: Snapshot[];
+  future: Snapshot[];
+  undo: () => void;
+  redo: () => void;
+  deleteLayout: (id: string) => void;
+  dismissWarning: () => void;
+  resetAnalysisSettings: (keepLayouts?: boolean) => void;
 }
 
-const ANALYSIS_SETTINGS_VERSION = 2;
-
 export const DEFAULT_ANALYSIS_SETTINGS: AnalysisSettingsData = {
-  panels: {
-    loudness: true,
-    levels: true,
-    field: true,
-    spectrum: true,
-    scope: true,
-    spectrogram: true,
-  },
+  ...readLayouts({}),
+  panels: visibility(presets[0].root),
   loudnessTarget: -14,
   loudnessShowDeviation: true,
-  levelsMode: "bar",
   levelsShowPeak: true,
   levelsShowRms: true,
-  fieldMode: "polar",
   fieldShowCorrelation: true,
   spectrumShowPeakHold: true,
-  spectrogramMode: "ridge",
-  scopeSplit: false,
   scopeTrigger: true,
   fieldQualityMode: "auto",
-  layoutMode: "auto",
-  customLayout: null,
 };
 
 function asBool(value: unknown, fallback: boolean) {
@@ -120,37 +93,43 @@ export function migrateAnalysisSettings(persisted: unknown): AnalysisSettingsDat
       ? (persisted as Record<string, unknown>)
       : {};
   const defaults = DEFAULT_ANALYSIS_SETTINGS;
-  const rawPanels =
-    state.panels && typeof state.panels === "object"
-      ? (state.panels as Record<string, unknown>)
-      : {};
-  const panels = Object.fromEntries(
-    ANALYSIS_PANEL_IDS.map((id) => [id, asBool(rawPanels[id], true)])
-  ) as Record<AnalysisPanelId, boolean>;
   const target = state.loudnessTarget;
-  // 自定义布局：结构/数值非法整体判废并回 auto（resolveLayout 对轻微重叠自愈）
-  const customLayout = sanitizeGridLayout(state.customLayout);
-  const layoutMode: AnalysisLayoutMode =
-    state.layoutMode === "custom" && customLayout !== null ? "custom" : "auto";
+  const layouts = readLayouts(state);
   return {
-    panels,
+    ...layouts,
+    panels: visibility(layouts.root),
     loudnessTarget:
       typeof target === "number" && Number.isFinite(target) && target >= -36 && target <= 0
         ? target
         : defaults.loudnessTarget,
     loudnessShowDeviation: asBool(state.loudnessShowDeviation, true),
-    levelsMode: state.levelsMode === "vu" ? "vu" : "bar",
     levelsShowPeak: asBool(state.levelsShowPeak, true),
     levelsShowRms: asBool(state.levelsShowRms, true),
-    fieldMode: state.fieldMode === "lissajous" ? "lissajous" : "polar",
     fieldShowCorrelation: asBool(state.fieldShowCorrelation, true),
     spectrumShowPeakHold: asBool(state.spectrumShowPeakHold, true),
-    spectrogramMode: state.spectrogramMode === "heat" ? "heat" : "ridge",
-    scopeSplit: asBool(state.scopeSplit, false),
     scopeTrigger: asBool(state.scopeTrigger, true),
     fieldQualityMode: asQualityMode(state.fieldQualityMode),
-    layoutMode,
-    customLayout,
+  };
+}
+
+// 树和个人方案只做不可变更新，共享未修改的分支。每次拖动仅松手时入栈。
+function snapshot(s: Snapshot): Snapshot {
+  return { ...profileOf(s), activePresetId: s.activePresetId, layouts: s.layouts };
+}
+function change(state: AnalysisSettingsState, patch: Partial<Snapshot>) {
+  return {
+    ...patch, panels: visibility(patch.root ?? state.root),
+    past: [...state.past.slice(-29), snapshot(state)], future: [],
+  };
+}
+function travel(state: AnalysisSettingsState, back: boolean) {
+  const from = back ? state.past : state.future;
+  const next = from.at(-1);
+  if (!next) return state;
+  const to = [...(back ? state.future : state.past), snapshot(state)];
+  return {
+    ...next, panels: visibility(next.root),
+    past: back ? from.slice(0, -1) : to, future: back ? to : from.slice(0, -1),
   };
 }
 
@@ -159,56 +138,66 @@ export const useAnalysisSettingsStore = create<AnalysisSettingsState>()(
     (set) => ({
       ...DEFAULT_ANALYSIS_SETTINGS,
 
-      setPanelVisible: (id, visible) =>
-        set((state) => ({ panels: { ...state.panels, [id]: visible } })),
+      past: [], future: [],
+      undo: () => set(state => travel(state, true)),
+      redo: () => set(state => travel(state, false)),
+      toggleLock: () => set(state => ({ locked: !state.locked })),
+      setRoot: root => set(state => state.locked ? state : change(state, { root })),
+      setPanelVisible: (id, visible) => set(state =>
+        state.panels[id] === visible ? state : change(state, { root: show(state.root, id, visible) })),
       setLoudnessTarget: (loudnessTarget) => set({ loudnessTarget }),
       setLoudnessShowDeviation: (loudnessShowDeviation) =>
         set({ loudnessShowDeviation }),
-      setLevelsMode: (levelsMode) => set({ levelsMode }),
+      setLevelsMode: (levelsMode) => set(state => change(state, { levelsMode })),
       setLevelsShowPeak: (levelsShowPeak) => set({ levelsShowPeak }),
       setLevelsShowRms: (levelsShowRms) => set({ levelsShowRms }),
-      setFieldMode: (fieldMode) => set({ fieldMode }),
+      setFieldMode: (fieldMode) => set(state => change(state, { fieldMode })),
       setFieldShowCorrelation: (fieldShowCorrelation) =>
         set({ fieldShowCorrelation }),
       setSpectrumShowPeakHold: (spectrumShowPeakHold) =>
         set({ spectrumShowPeakHold }),
-      setSpectrogramMode: (spectrogramMode) => set({ spectrogramMode }),
-      setScopeSplit: (scopeSplit) => set({ scopeSplit }),
+      setSpectrogramMode: (spectrogramMode) => set(state => change(state, { spectrogramMode })),
+      setScopeSplit: (scopeSplit) => set(state => change(state, { scopeSplit })),
       setScopeTrigger: (scopeTrigger) => set({ scopeTrigger }),
       setFieldQualityMode: (fieldQualityMode) => set({ fieldQualityMode }),
-      setCustomLayout: (customLayout) =>
-        set({ customLayout, layoutMode: "custom" }),
-      setLayoutMode: (layoutMode) => set({ layoutMode }),
-      resetAnalysisSettings: () =>
-        set({
-          ...DEFAULT_ANALYSIS_SETTINGS,
-          panels: { ...DEFAULT_ANALYSIS_SETTINGS.panels },
-        }),
+      selectLayout: activePresetId => set(state => {
+        const profile = [...presets, ...state.layouts].find(l => l.id === activePresetId);
+        return profile ? change(state, { ...profileOf(profile), activePresetId }) : state;
+      }),
+      saveLayout: name => set(state => {
+        if (!name.trim()) return state;
+        const saved = { ...profileOf(state), id: crypto.randomUUID(), name: name.trim() };
+        return change(state, { activePresetId: saved.id, layouts: [...state.layouts, saved] });
+      }),
+      deleteLayout: id => set(state => change(state, {
+        layouts: state.layouts.filter(l => l.id !== id),
+        ...(state.activePresetId === id && { ...profileOf(presets[0]), activePresetId: presets[0].id }),
+      })),
+      dismissWarning: () => set({ warning: "" }),
+      resetAnalysisSettings: keepLayouts => set(state => ({
+        ...DEFAULT_ANALYSIS_SETTINGS, past: [], future: [], layouts: keepLayouts ? state.layouts : [],
+      })),
     }),
     {
       name: "seraph-analysis-settings",
       version: ANALYSIS_SETTINGS_VERSION,
       migrate: migrateAnalysisSettings,
-      merge: (persisted, current) => ({
-        ...current,
-        ...migrateAnalysisSettings(persisted),
-      }),
-      partialize: (state): AnalysisSettingsData => ({
-        panels: state.panels,
+      merge: (persisted, current) => ({ ...current, ...migrateAnalysisSettings(persisted) }),
+      partialize: state => ({
+        ...profileOf(state),
+        schemaVersion: state.schemaVersion,
+        locked: state.locked,
+        activePresetId: state.activePresetId,
+        layouts: state.layouts,
         loudnessTarget: state.loudnessTarget,
         loudnessShowDeviation: state.loudnessShowDeviation,
-        levelsMode: state.levelsMode,
         levelsShowPeak: state.levelsShowPeak,
         levelsShowRms: state.levelsShowRms,
-        fieldMode: state.fieldMode,
         fieldShowCorrelation: state.fieldShowCorrelation,
         spectrumShowPeakHold: state.spectrumShowPeakHold,
-        spectrogramMode: state.spectrogramMode,
-        scopeSplit: state.scopeSplit,
         scopeTrigger: state.scopeTrigger,
         fieldQualityMode: state.fieldQualityMode,
-        layoutMode: state.layoutMode,
-        customLayout: state.customLayout,
+        warning: state.warning,
       }),
     }
   )

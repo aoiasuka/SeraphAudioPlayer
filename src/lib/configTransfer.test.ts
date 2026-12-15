@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
+import { readLayouts } from "./analysis/layoutProfiles";
 import {
   applyPendingConfigImport,
   buildConfigExport,
@@ -124,14 +125,47 @@ describe("config export / import (v0.4.8)", () => {
       window.localStorage.getItem("seraph-analysis-settings")!
     ) as { state: Record<string, unknown>; version: number };
     expect(analysis.state.levelsMode).toBe("vu");
-    // v0.4.9 布局字段随 envelope 透传（结构校验由 store migrate 水合时兜底）
-    expect(analysis.version).toBe(2);
-    expect(analysis.state.layoutMode).toBe("custom");
-    expect(analysis.state.customLayout).toEqual({
-      loudness: { x: 0, y: 0, w: 3, h: 5 },
-    });
+    expect(analysis.version).toBe(4);
+    expect(analysis.state.activePresetId).toBe("monitor");
+    expect(analysis.state.layouts).toEqual([]);
+    expect(analysis.state.warning).toContain("分屏布局");
 
     // 应用后暂存清空，二次调用为空操作
     expect(applyPendingConfigImport()).toBe(false);
+  });
+
+  it("旧布局导入后再次导出和导入，保留显示模式并重置旧网格", () => {
+    const key = "seraph-analysis-settings";
+    const state = {
+      layoutMode: "custom", fieldMode: "lissajous", loudnessTarget: -16,
+      customLayout: {
+        loudness: { x: 0, y: 0, w: 4, h: 6 }, levels: { x: 0, y: 6, w: 4, h: 6 },
+        spectrum: { x: 4, y: 0, w: 8, h: 4 }, spectrogram: { x: 4, y: 4, w: 8, h: 4 },
+        scope: { x: 4, y: 8, w: 4, h: 4 }, field: { x: 8, y: 8, w: 4, h: 4 },
+      },
+    };
+    stashPendingImport({ [key]: { state, version: 2 } });
+    expect(applyPendingConfigImport()).toBe(true);
+    const first = JSON.parse(localStorage.getItem(key)!);
+    expect(first.state.schemaVersion).toBe(2);
+    expect(first.state.activePresetId).toBe("monitor");
+    expect(first.state.fieldMode).toBe("lissajous");
+    expect(first.state.loudnessTarget).toBe(-16);
+    expect(first.state).not.toHaveProperty("customLayout");
+    const exported = buildConfigExport()!;
+    localStorage.clear();
+    stashPendingImport(parseConfigImport(exported));
+    expect(applyPendingConfigImport()).toBe(true);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(first);
+    const restored = readLayouts(first.state);
+    const valid = { id: "test", name: "测试", root: restored.root, fieldMode: restored.fieldMode, levelsMode: "bar", spectrogramMode: "ridge", scopeSplit: false };
+    stashPendingImport({ [key]: { version: 3, state: {
+      ...first.state, layouts: [valid, { ...valid, id: "invalid", root: null }], activePresetId: "invalid",
+    } } });
+    applyPendingConfigImport();
+    const fallback = JSON.parse(localStorage.getItem(key)!).state;
+    expect(fallback.activePresetId).toBe("monitor");
+    expect(fallback.warning).toContain("综合监看");
+    expect(fallback.layouts).toEqual([valid]);
   });
 });

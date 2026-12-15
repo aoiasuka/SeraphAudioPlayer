@@ -5,7 +5,7 @@ import {
   migrateAnalysisSettings,
   useAnalysisSettingsStore,
 } from "./analysisSettings";
-import { DEFAULT_GRID_LAYOUT } from "@/lib/analysis/gridLayout";
+import { presets } from "@/lib/analysis/layoutProfiles";
 
 describe("analysis settings store (v0.4.8)", () => {
   beforeEach(() => {
@@ -43,10 +43,10 @@ describe("analysis settings store (v0.4.8)", () => {
     const raw = window.localStorage.getItem("seraph-analysis-settings");
     expect(raw).toBeTruthy();
     const parsed = JSON.parse(raw!) as {
-      state: { levelsMode: string; panels: Record<string, boolean> };
+      state: unknown;
     };
-    expect(parsed.state.levelsMode).toBe("vu");
-    expect(parsed.state.panels.field).toBe(false);
+    expect(migrateAnalysisSettings(parsed.state).levelsMode).toBe("vu");
+    expect(migrateAnalysisSettings(parsed.state).panels.field).toBe(false);
   });
 
   it("resetAnalysisSettings restores defaults", () => {
@@ -69,7 +69,7 @@ describe("analysis settings store (v0.4.8)", () => {
       scopeTrigger: 0,
     });
     expect(migrated.panels.loudness).toBe(true); // 坏值回默认
-    expect(migrated.panels.scope).toBe(false); // 合法值保留
+    expect(migrated.panels.scope).toBe(true); // 旧网格回到综合监看
     expect(migrated.loudnessTarget).toBe(-14);
     expect(migrated.levelsMode).toBe("bar");
     expect(migrated.fieldMode).toBe("lissajous");
@@ -78,64 +78,45 @@ describe("analysis settings store (v0.4.8)", () => {
   });
 });
 
-describe("analysis layout settings (v0.4.9)", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-    useAnalysisSettingsStore.getState().resetAnalysisSettings();
+describe("分屏布局", () => {
+  const state = useAnalysisSettingsStore.getState;
+  beforeEach(() => state().resetAnalysisSettings());
+
+  it("旧网格首次迁移后提示一次，保留非布局偏好", async () => {
+    localStorage.setItem("seraph-analysis-settings", JSON.stringify({
+      version: 2, state: { layoutMode: "custom", loudnessTarget: -16, fieldMode: "lissajous" },
+    }));
+    await useAnalysisSettingsStore.persist.rehydrate();
+    expect(state()).toMatchObject({ root: presets[0].root, schemaVersion: 2, loudnessTarget: -16, fieldMode: "lissajous" });
+    expect(state().warning).toContain("全新分屏布局");
+    state().dismissWarning();
+    await useAnalysisSettingsStore.persist.rehydrate();
+    expect(state().warning).toBe("");
   });
 
-  it("defaults to auto layout without custom rects", () => {
-    const state = useAnalysisSettingsStore.getState();
-    expect(state.layoutMode).toBe("auto");
-    expect(state.customLayout).toBeNull();
+  it("当前状态自动保存，个人快照保留保存时的可见性和模式", async () => {
+    state().selectLayout("frequency");
+    state().setSpectrogramMode("heat");
+    state().saveLayout("频谱快照");
+    const id = state().activePresetId;
+    state().setPanelVisible("field", true);
+    state().toggleLock();
+    await useAnalysisSettingsStore.persist.rehydrate();
+    expect(state().locked).toBe(true);
+    expect(state().panels.field).toBe(true);
+    state().selectLayout("monitor");
+    state().selectLayout(id);
+    expect(state().panels.field).toBe(false);
+    expect(state().spectrogramMode).toBe("heat");
   });
 
-  it("setCustomLayout switches to custom mode and persists as v2", () => {
-    useAnalysisSettingsStore.getState().setCustomLayout({ ...DEFAULT_GRID_LAYOUT });
-    const state = useAnalysisSettingsStore.getState();
-    expect(state.layoutMode).toBe("custom");
-    expect(state.customLayout).toEqual(DEFAULT_GRID_LAYOUT);
-
-    const raw = JSON.parse(
-      window.localStorage.getItem("seraph-analysis-settings")!
-    ) as { version: number; state: { layoutMode: string; customLayout: unknown } };
-    expect(raw.version).toBe(2);
-    expect(raw.state.layoutMode).toBe("custom");
-    expect(raw.state.customLayout).toEqual(DEFAULT_GRID_LAYOUT);
-  });
-
-  it("migrate keeps a valid custom layout and clamps stray rects", () => {
-    const migrated = migrateAnalysisSettings({
-      layoutMode: "custom",
-      customLayout: {
-        ...DEFAULT_GRID_LAYOUT,
-        field: { x: 99, y: -5, w: 4, h: 5 },
-      },
-    });
-    expect(migrated.layoutMode).toBe("custom");
-    expect(migrated.customLayout!.field).toEqual({ x: 8, y: 0, w: 4, h: 5 });
-    expect(migrated.customLayout!.scope).toEqual(DEFAULT_GRID_LAYOUT.scope);
-  });
-
-  it("migrate falls back to auto for v1 data or corrupt layouts", () => {
-    const v1 = migrateAnalysisSettings({ levelsMode: "vu" });
-    expect(v1.layoutMode).toBe("auto");
-    expect(v1.customLayout).toBeNull();
-
-    const corrupt = migrateAnalysisSettings({
-      layoutMode: "custom",
-      customLayout: { loudness: { x: 0, y: 0, w: 3, h: 5 } }, // 缺其余面板
-    });
-    expect(corrupt.layoutMode).toBe("auto");
-    expect(corrupt.customLayout).toBeNull();
-  });
-
-  it("resetAnalysisSettings clears the custom layout", () => {
-    const state = useAnalysisSettingsStore.getState();
-    state.setCustomLayout({ ...DEFAULT_GRID_LAYOUT });
-    state.resetAnalysisSettings();
-    const next = useAnalysisSettingsStore.getState();
-    expect(next.layoutMode).toBe("auto");
-    expect(next.customLayout).toBeNull();
+  it("只保留 30 步，撤销后编辑会清空重做", () => {
+    for (let i = 0; i < 35; i++) state().setPanelVisible("levels", i % 2 === 1);
+    expect(state().past).toHaveLength(30);
+    state().undo();
+    expect(state().panels.levels).toBe(true);
+    state().setPanelVisible("field", false);
+    expect(state().future).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem("seraph-analysis-settings")!).state).not.toHaveProperty("past");
   });
 });

@@ -52,9 +52,10 @@ describe("AnalysisPage (v0.4.6+)", () => {
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("声学分析");
     expect(screen.getByRole("button", { name: "响度积分说明" })).toHaveAccessibleDescription(/积分仅累计/);
     expect(screen.getByRole("heading", { name: "OSCILLOSCOPE · 示波器" }).parentElement).toHaveTextContent("NO.05");
-    fireEvent.click(screen.getByRole("button", { name: /PANELS/ }));
+    fireEvent.click(screen.getByRole("button", { name: /仪表/ }));
     fireEvent.click(screen.getByLabelText(/SPECTROGRAM/));
     expect(screen.queryByText("NO.06")).toBeNull();
+    // 隐藏瀑布后示波器编号前移。
     expect(screen.getByRole("heading", { name: "OSCILLOSCOPE · 示波器" }).parentElement).toHaveTextContent("NO.04");
   });
 
@@ -63,15 +64,38 @@ describe("AnalysisPage (v0.4.6+)", () => {
 
     const polar = screen.getByRole("button", { name: "POLAR" });
     const lissajous = screen.getByRole("button", { name: "LISSAJOUS" });
+    expect(lissajous.closest("header")).toHaveTextContent("SOUND FIELD");
     expect(polar).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(lissajous);
     expect(lissajous).toHaveAttribute("aria-pressed", "true");
     expect(polar).toHaveAttribute("aria-pressed", "false");
 
     const heat = screen.getByRole("button", { name: "HEAT" });
+    expect(heat.closest("header")).toHaveTextContent("SPECTROGRAM");
     fireEvent.click(heat);
     expect(heat).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/色带/)).toBeInTheDocument();
+  });
+
+  it("双击标题或按 Enter 聚焦，模式按钮不触发 Solo，退出后保留面板设置", () => {
+    render(<AnalysisPage />);
+    const title = screen.getByRole("heading", { name: /SOUND FIELD/ });
+    const scope = screen.getByRole("heading", { name: /OSCILLOSCOPE/ });
+    fireEvent.doubleClick(screen.getByRole("button", { name: "POLAR" }));
+    expect(scope).toBeVisible();
+    fireEvent.doubleClick(title);
+    expect(scope).not.toBeVisible();
+    expect(title).toBeVisible();
+    expect(useAnalysisSettingsStore.getState().panels.scope).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(scope).toBeVisible();
+    fireEvent.keyDown(title, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: /退出 SOLO/ }));
+    expect(scope).toBeVisible();
+    fireEvent.doubleClick(scope);
+    expect(title).not.toBeVisible();
+    fireEvent.doubleClick(scope);
+    expect(title).toBeVisible();
   });
 
   it("响度目标下拉可切换", () => {
@@ -96,7 +120,7 @@ describe("AnalysisPage (v0.4.6+)", () => {
   it("面板设置浮层可隐藏示波器并持久化到设置 store", () => {
     render(<AnalysisPage />);
 
-    fireEvent.click(screen.getByRole("button", { name: /PANELS 面板设置/ }));
+    fireEvent.click(screen.getByRole("button", { name: /仪表/ }));
     const scopeToggle = screen.getByLabelText(/OSCILLOSCOPE/);
     fireEvent.click(scopeToggle);
 
@@ -123,72 +147,59 @@ describe("AnalysisPage (v0.4.6+)", () => {
     render(<AnalysisPage />);
     expect(screen.getByText(/全部面板已隐藏/)).toBeInTheDocument();
   });
-});
-
-describe("AnalysisPage 布局编辑 (v0.4.9)", () => {
-  beforeEach(() => {
-    useAnalysisSettingsStore.getState().resetAnalysisSettings();
-    // jsdom 无布局：编辑器网格按 1200×900 换算（格 100×75）
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 0,
-      left: 0,
-      top: 0,
-      right: 1200,
-      bottom: 900,
-      width: 1200,
-      height: 900,
-      toJSON: () => ({}),
-    } as DOMRect);
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-  });
-
-  it("宽屏点击 LAYOUT 进入图纸编辑模式", () => {
+  it("预设缩略图、个人快照与锁定", () => {
     render(<AnalysisPage />);
-    fireEvent.click(screen.getByRole("button", { name: "LAYOUT 布局" }));
-    expect(screen.getByTestId("analysis-layout-editor")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "完成 ✓" })).toBeInTheDocument();
-    // 仪表面板被图框替换
-    expect(screen.queryByText("LOUDNESS · 响度")).not.toBeInTheDocument();
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    click("综合监看");
+    click("频谱分析");
+    expect(screen.getAllByRole("separator")).toHaveLength(1);
+    click("频谱分析");
+    fireEvent.change(screen.getByLabelText("布局名称"), { target: { value: "我的频谱" } });
+    click("保存为我的布局");
+    click("锁定布局");
+    expect(screen.queryByRole("separator")).toBeNull();
+    click("解锁布局");
+    click("我的频谱");
+    click("删除我的频谱");
+    expect(screen.getAllByRole("separator")).toHaveLength(5);
+    click("撤销");
+    expect(screen.getAllByRole("separator")).toHaveLength(1);
+    click("重做");
+    expect(screen.getAllByRole("separator")).toHaveLength(5);
   });
 
-  it("拖拽交换位置后「完成」提交 custom 布局到 store", () => {
+  it("双击画布 Solo，锁定时也可退出", () => {
     render(<AnalysisPage />);
-    fireEvent.click(screen.getByRole("button", { name: "LAYOUT 布局" }));
-
-    // 频谱瀑布（y4，标题约在 310px）拖到顶部 → 与频谱交换
-    const handle = screen.getByTestId("layout-handle-spectrogram");
-    fireEvent.pointerDown(handle, {
-      pointerId: 1,
-      button: 0,
-      clientX: 400,
-      clientY: 310,
-    });
-    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 400, clientY: 20 });
-    fireEvent.pointerUp(handle, { pointerId: 1 });
-
-    fireEvent.click(screen.getByRole("button", { name: "完成 ✓" }));
-    const state = useAnalysisSettingsStore.getState();
-    expect(state.layoutMode).toBe("custom");
-    expect(state.customLayout!.spectrogram).toMatchObject({ x: 4, y: 0 });
-    expect(state.customLayout!.spectrum).toMatchObject({ x: 4, y: 4 });
-    expect(screen.getByText("SPECTROGRAM · 频谱瀑布").parentElement).toHaveTextContent("NO.02");
-    expect(screen.getByText("SPECTRUM · 频谱").parentElement).toHaveTextContent("NO.03");
-    // 提交后回到仪表视图
-    expect(screen.getByRole("heading", { name: "OSCILLOSCOPE · 示波器" })).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("锁定布局"));
+    const canvas = screen.getByRole("img", { name: /整体响度/ });
+    fireEvent.doubleClick(canvas);
+    expect(screen.getByText(/退出 SOLO/)).toBeVisible();
+    fireEvent.doubleClick(canvas);
+    expect(screen.getByLabelText("解锁布局")).toBeVisible();
   });
 
-  it("取消编辑不写入 store", () => {
-    render(<AnalysisPage />);
-    fireEvent.click(screen.getByRole("button", { name: "LAYOUT 布局" }));
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    const state = useAnalysisSettingsStore.getState();
-    expect(state.layoutMode).toBe("auto");
-    expect(state.customLayout).toBeNull();
-    expect(screen.getByText("LOUDNESS · 响度")).toBeInTheDocument();
+  it("标题拖动预览和取消、分隔线只在松手后提交一次", () => {
+    const measure = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1200, 900));
+    try {
+      const { container } = render(<AnalysisPage />);
+      const title = screen.getByRole("heading", { name: /LOUDNESS/ });
+      const state = useAnalysisSettingsStore.getState;
+      const start = state().root;
+      fireEvent.pointerDown(title, { pointerId: 1, button: 0, clientX: 60, clientY: 12 });
+      fireEvent.pointerMove(title, { pointerId: 1, clientX: 800, clientY: 120 });
+      expect(container.querySelector(".analysis-preview")).toHaveTextContent("交换");
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(container.querySelector(".analysis-preview")).toBeNull();
+      expect(state().root).toBe(start);
+      const divider = screen.getAllByRole("separator")[0]!;
+      fireEvent.pointerDown(divider, { pointerId: 2, button: 0, clientX: 80, clientY: 540 });
+      fireEvent.pointerMove(divider, { pointerId: 2, clientX: 80, clientY: 440 });
+      expect(state().root).toBe(start);
+      fireEvent.pointerUp(divider, { pointerId: 2, clientX: 80, clientY: 440 });
+      expect(state().root).not.toBe(start);
+      expect(state().past).toHaveLength(1);
+    } finally {
+      measure.mockRestore();
+    }
   });
 });

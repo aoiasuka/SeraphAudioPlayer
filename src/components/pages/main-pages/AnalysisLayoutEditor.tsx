@@ -1,263 +1,144 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import {
-  GRID_COLS,
-  GRID_ROWS,
-  moveItem,
-  panelNumber,
-  readingOrder,
-  resizeItem,
-  type GridLayout,
-} from "@/lib/analysis/gridLayout";
-import { cn } from "@/lib/utils";
-import type { AnalysisPanelId } from "@/store/analysisSettings";
+  arrange, clamp, move, resize, zoneAt, type Divider, type LayoutNode, type MeterId, type Rect, type Zone,
+} from "@/lib/analysis/splitTree";
+import "./analysis-layout.css";
 
-const PANEL_TITLES: Record<AnalysisPanelId, string> = {
-  loudness: "LOUDNESS",
-  levels: "LEVELS",
-  field: "SOUND FIELD",
-  spectrum: "SPECTRUM",
-  spectrogram: "SPECTROGRAM",
-  scope: "OSCILLOSCOPE",
+export const labels: Record<MeterId, string> = {
+  loudness: "响度", levels: "电平表", spectrum: "频谱",
+  spectrogram: "频谱瀑布", scope: "示波器", field: "声场",
 };
 
-const DRAG_THRESHOLD_PX = 4;
-
-interface DragState {
-  id: AnalysisPanelId;
-  mode: "move" | "resize";
-  pointerId: number;
-  startX: number;
-  startY: number;
-  /** move：指针相对面板左上角的格偏移，保证吸附不跳变 */
-  grabDx: number;
-  grabDy: number;
-  /** 每次 move 都从拖拽起点布局重算（无记忆式），Esc/pointercancel 可整体回弹 */
-  origLayout: GridLayout;
-  active: boolean;
-  box: DOMRect;
+type Gesture = {
+  pointer: number;
+  x: number;
+  y: number;
+  root: LayoutNode;
+  action: MeterId | Divider;
+};
+const zones = { center: "交换", left: "向左分屏", right: "向右分屏", top: "向上分屏", bottom: "向下分屏" };
+function preview(box: Rect, zone: Zone) {
+  const { width, height } = box;
+  switch (zone) {
+    case "left": return { ...box, width: width / 2 };
+    case "right": return { ...box, left: box.left + width / 2, width: width / 2 };
+    case "top": return { ...box, height: height / 2 };
+    case "bottom": return { ...box, top: box.top + height / 2, height: height / 2 };
+    default: return box;
+  }
 }
 
-/**
- * 图纸编辑模式：12×12 网格上的六面板图框。拖标题行移动、拖右下角柄缩放，
- * 实时吸附 + 碰撞下推 + 重力压缩预览（moveItem/resizeItem 纯函数）。
- * 受控组件——draft 布局由父级持有，「完成/取消/恢复默认」也在父级页眉。
- */
-export function AnalysisLayoutEditor({
-  layout,
-  visible,
-  onChange,
-  onRequestCancel,
-}: {
-  layout: GridLayout;
-  visible: AnalysisPanelId[];
-  onChange: (layout: GridLayout) => void;
-  onRequestCancel: () => void;
-}) {
-  const boxRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<DragState | null>(null);
-  const [dragging, setDragging] = useState<AnalysisPanelId | null>(null);
+export function useSplitBoard(root: LayoutNode, commit: (n: LayoutNode) => void, locked: boolean, solo: MeterId | null) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const board = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [draft, setDraft] = useState<LayoutNode | null>(null);
+  const [drop, setDrop] = useState<{ rect: Rect; zone: Zone } | null>(null);
+  const drag = useRef<Gesture | null>(null);
+  const { order, boxes, dividers, minW, minH } = arrange(draft ?? root, size.width, size.height);
+  const enabled = !locked && !solo;
 
-  const cbRef = useRef({ onChange, onRequestCancel });
-  cbRef.current = { onChange, onRequestCancel };
-
-  const adjustWithKeyboard = (id: AnalysisPanelId, mode: "move" | "resize") =>
-    (event: React.KeyboardEvent<HTMLElement>) => {
-      const deltas: Record<string, readonly [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-      const delta = deltas[event.key];
-      if (!delta || dragRef.current) return;
-      event.preventDefault();
-      const rect = layout[id];
-      const next = mode === "resize"
-        ? resizeItem(layout, visible, id, rect.w + delta[0], rect.h + delta[1])
-        : moveItem(layout, visible, id, rect.x + delta[0], rect.y + delta[1]);
-      if (next) onChange(next);
+  function cancel() {
+    drag.current = null;
+    setDrop(null);
+    setDraft(null);
+  }
+  useLayoutEffect(() => {
+    const el = viewport.current!;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      setSize({ width: el.clientWidth || rect.width, height: el.clientHeight || rect.height });
     };
-
-  // Esc：拖拽中回弹取消当次；空闲时请求退出编辑（由父级丢弃 draft）
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      const drag = dragRef.current;
-      if (drag) {
-        cbRef.current.onChange(drag.origLayout);
-        dragRef.current = null;
-        setDragging(null);
-      } else {
-        cbRef.current.onRequestCancel();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, []);
-
-  const beginDrag =
-    (id: AnalysisPanelId, mode: DragState["mode"]) =>
-    (event: React.PointerEvent<HTMLElement>) => {
-      if (event.button !== 0 || dragRef.current) return;
-      const box = boxRef.current?.getBoundingClientRect();
-      if (!box || box.width <= 0 || box.height <= 0) return;
-      event.preventDefault();
-      const cellW = box.width / GRID_COLS;
-      const cellH = box.height / GRID_ROWS;
-      const rect = layout[id];
-      dragRef.current = {
-        id,
-        mode,
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        grabDx: (event.clientX - box.left) / cellW - rect.x,
-        grabDy: (event.clientY - box.top) / cellH - rect.y,
-        origLayout: layout,
-        active: false,
-        box,
-      };
-      try {
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      } catch {
-        // jsdom 等环境无 pointer capture；桌面 WebView 正常路径不受影响
-      }
+  useEffect(() => {
+    cancel();
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") cancel(); };
+    window.addEventListener("keydown", escape);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", cancel);
     };
+  }, [root, enabled, size]);
 
-  const onPointerMove = (event: React.PointerEvent<HTMLElement>) => {
-    const drag = dragRef.current;
-    if (!drag || event.pointerId !== drag.pointerId) return;
-    if (!drag.active) {
-      const dist = Math.hypot(
-        event.clientX - drag.startX,
-        event.clientY - drag.startY
-      );
-      if (dist < DRAG_THRESHOLD_PX) return;
-      drag.active = true;
-      setDragging(drag.id);
+  function start(e: PointerEvent, action: Gesture["action"]) {
+    if (!enabled || drag.current || e.button !== 0 || (e.target as Element).closest("button,select,input")) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    drag.current = { action, x: e.clientX, y: e.clientY, pointer: e.pointerId, root };
+  }
+  function update(e: PointerEvent, finish: boolean) {
+    const g = drag.current;
+    if (!g || g.pointer !== e.pointerId || g.root !== root || !enabled) return;
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    const a = g.action;
+    let next: LayoutNode | null = null;
+    if (typeof a === "string") {
+      const rect = board.current!.getBoundingClientRect();
+      const x = e.clientX - rect.left, y = e.clientY - rect.top;
+      const target = order.find(id => {
+        const b = boxes[id]!;
+        return id !== a && x >= b.left && x < b.left + b.width && y >= b.top && y < b.top + b.height;
+      });
+      if (target && Math.hypot(dx, dy) >= 4) {
+        const box = boxes[target]!;
+        const zone = zoneAt(box, x, y, a, target);
+        if (finish) next = move(root, a, target, zone);
+        else setDrop({ zone, rect: preview(box, zone) });
+      } else setDrop(null);
+    } else {
+      const offset = clamp(a, a.offset + (a.horizontal ? dx : dy));
+      if (offset !== a.offset) next = resize(root, a, offset);
+      if (!finish) setDraft(next);
     }
-    const cellW = drag.box.width / GRID_COLS;
-    const cellH = drag.box.height / GRID_ROWS;
-    const px = (event.clientX - drag.box.left) / cellW;
-    const py = (event.clientY - drag.box.top) / cellH;
-    const orig = drag.origLayout;
-    const next =
-      drag.mode === "move"
-        ? moveItem(
-            orig,
-            visible,
-            drag.id,
-            Math.round(px - drag.grabDx),
-            Math.round(py - drag.grabDy)
-          )
-        : resizeItem(
-            orig,
-            visible,
-            drag.id,
-            Math.round(px - orig[drag.id].x),
-            Math.round(py - orig[drag.id].y)
-          );
-    // null = 推不开（会溢出 12 行），保持上一个有效布局
-    if (next) onChange(next);
+    if (finish) {
+      cancel();
+      if (next) commit(next);
+    }
+  }
+
+  const panel = (id: MeterId) => ({
+    style: solo ? (solo === id ? { inset: 0 } : { display: "none" }) : boxes[id],
+    compact: (solo ? size.width : boxes[id]?.width ?? 0) < 316,
+    no: "NO." + String(order.indexOf(id) + 1).padStart(2, "0"),
+    onDragStart: enabled ? (e: PointerEvent) => start(e, id) : undefined,
+  });
+
+  const boardProps = {
+    ref: board,
+    className: "analysis-board",
+    "data-unlocked": enabled || undefined,
+    style: solo ? undefined : { minWidth: minW, minHeight: minH },
+    onPointerMove: (e: PointerEvent) => update(e, false),
+    onPointerUp: (e: PointerEvent) => update(e, true),
+    onPointerCancel: cancel,
+    onLostPointerCapture: cancel,
   };
 
-  const endDrag = (event: React.PointerEvent<HTMLElement>) => {
-    const drag = dragRef.current;
-    if (!drag || event.pointerId !== drag.pointerId) return;
-    dragRef.current = null;
-    setDragging(null);
-  };
-
-  const onPointerCancel = (event: React.PointerEvent<HTMLElement>) => {
-    const drag = dragRef.current;
-    if (!drag || event.pointerId !== drag.pointerId) return;
-    onChange(drag.origLayout);
-    dragRef.current = null;
-    setDragging(null);
-  };
-
-  return (
-    <div
-      ref={boxRef}
-      data-testid="analysis-layout-editor"
-      className="relative min-h-0 flex-1 border-[1.5px] border-dashed border-ink2 bg-paper2/50"
-      style={{
-        display: "grid",
-        gridTemplateColumns: `repeat(${GRID_COLS}, minmax(0,1fr))`,
-        gridTemplateRows: `repeat(${GRID_ROWS}, minmax(0,1fr))`,
-        gap: "0.75rem",
-        padding: "0.375rem",
-        // 图纸坐标网格（氛围线，1/12 周期）。
-        backgroundImage:
-          "linear-gradient(to right, rgba(43,39,34,0.15) 1px, transparent 1px)," +
-          "linear-gradient(to bottom, rgba(43,39,34,0.15) 1px, transparent 1px)",
-        backgroundSize: `${100 / GRID_COLS}% ${100 / GRID_ROWS}%`,
-      }}
-    >
-      {readingOrder(layout, visible).map((id, index) => {
-        const rect = layout[id];
-        const title = PANEL_TITLES[id];
-        const no = panelNumber(index);
-        const active = dragging === id;
-        return (
-          <div
-            key={id}
-            data-testid={`layout-box-${id}`}
-            style={{
-              gridColumn: `${rect.x + 1} / span ${rect.w}`,
-              gridRow: `${rect.y + 1} / span ${rect.h}`,
-              minWidth: 0,
-              minHeight: 0,
-            }}
-            className={cn(
-              "relative flex min-h-0 select-none flex-col border-[1.5px] border-dashed bg-card/90",
-              active
-                ? "z-10 border-stamp shadow-[3px_3px_0_rgba(166,77,60,0.25)]"
-                : "border-ink2"
-            )}
-            onPointerMove={onPointerMove}
-            onPointerUp={endDrag}
-            onPointerCancel={onPointerCancel}
-          >
-            <div
-              data-testid={`layout-handle-${id}`}
-              role="button"
-              tabIndex={0}
-              aria-label={`移动 ${title}，使用方向键`}
-              onKeyDown={adjustWithKeyboard(id, "move")}
-              className={cn(
-                "flex items-center gap-2 border-b border-dashed border-line px-2 py-1",
-                active ? "cursor-grabbing" : "cursor-grab"
-              )}
-              style={{ touchAction: "none" }}
-              onPointerDown={beginDrag(id, "move")}
-            >
-              <span className="shrink-0 bg-ink2 px-1 font-tw text-[9px] font-bold tracking-[1.5px] text-paper">
-                {no}
-              </span>
-              <span className="truncate font-tw text-[10px] font-bold tracking-[1.5px] text-ink2">
-                {title}
-              </span>
-              <span className="ml-auto shrink-0 font-tw text-[9px] font-bold text-brown [font-variant-numeric:tabular-nums]">
-                {rect.w}×{rect.h}
-              </span>
-            </div>
-            <div className="pointer-events-none flex min-h-0 flex-1 items-center justify-center">
-              <span className="font-tw text-[clamp(16px,2.4vw,40px)] font-bold tracking-[4px] text-ink3/25">
-                {no.slice(3)}
-              </span>
-            </div>
-            <div
-              role="button"
-              tabIndex={0}
-              aria-label={`缩放 ${title}，使用方向键`}
-              onKeyDown={adjustWithKeyboard(id, "resize")}
-              data-testid={`layout-resize-${id}`}
-              className={cn(
-                "absolute bottom-0 right-0 h-4 w-4 cursor-nwse-resize border-b-[3px] border-r-[3px]",
-                active ? "border-stamp" : "border-ink2 hover:border-stamp"
-              )}
-              style={{ touchAction: "none" }}
-              onPointerDown={beginDrag(id, "resize")}
-            />
-          </div>
-        );
-      })}
-    </div>
-  );
+  const overlay = <>
+    {enabled && dividers.map(d => (
+      <div key={d.id} role="separator" tabIndex={0} className="analysis-divider"
+        aria-label={d.horizontal ? "调整左右分屏" : "调整上下分屏"}
+        aria-orientation={d.horizontal ? "vertical" : "horizontal"}
+        aria-valuenow={d.offset} aria-valuemin={d.min} aria-valuemax={d.max}
+        style={d.horizontal
+          ? { left: d.left + d.offset - 4, top: d.top, width: 9, height: d.height }
+          : { left: d.left, top: d.top + d.offset - 4, width: d.width, height: 9 }}
+        onPointerDown={e => start(e, d)}
+        onKeyDown={e => {
+          const keys = d.horizontal ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+          if (!keys.includes(e.key)) return;
+          e.preventDefault();
+          const offset = clamp(d, d.offset + (keys[0] === e.key ? -8 : 8));
+          if (offset !== d.offset) commit(resize(root, d, offset));
+        }}
+      />
+    ))}
+    {drop && <div className="analysis-preview" style={drop.rect}><span>{zones[drop.zone]}</span></div>}
+  </>;
+  return { viewport, boardProps, panel, overlay, order };
 }
