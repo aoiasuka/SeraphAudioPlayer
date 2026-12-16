@@ -25,13 +25,32 @@ export function useHydratePlayerStore() {
   useEffect(() => {
     let cancelled = false;
     let cancelLibraryLoad: (() => void) | undefined;
+    const dirty = new Set<string>();
+    let ready = false;
+    let refreshing = false;
+    const flush = async () => {
+      if (!ready || refreshing) return;
+      refreshing = true;
+      try {
+        while (!cancelled && dirty.size) {
+          const ids = [...dirty];
+          dirty.clear();
+          await usePlayerStore.getState().loadBackendLibrary(ids);
+        }
+      } finally {
+        refreshing = false;
+      }
+    };
     const unlisteners: (() => void)[] = [];
     const libraryEventsReady = isTauriRuntime() ? Promise.all([
-      listen("seraph://library-updated", () => {
-        // 水合前的变动会由启动加载读取，不能抢在恢复曲目 ID 之前首次选曲。
-        if (usePlayerStore.persist.hasHydrated()) void usePlayerStore.getState().loadBackendLibrary();
+      listen<string[]>("seraph://library-updated", (ids) => {
+        ids.forEach(id => dirty.add(id));
+        void flush();
       }),
       listen<string>("seraph://library-import-warning", (message) => usePlayerStore.getState().showNotification(message)),
+      listen<[number, number]>("seraph://scan-finished", ([changed, skipped]) => {
+        usePlayerStore.getState().showNotification(`自动扫描更新 ${changed} 首${skipped ? `，${skipped} 项未处理，可手动扫描查看` : ""}`);
+      }),
     ].map((subscription) => subscription.then((unlisten) => {
       if (cancelled) unlisten();
       else unlisteners.push(unlisten);
@@ -82,7 +101,10 @@ export function useHydratePlayerStore() {
       void libraryEventsReady.then(() => {
         if (cancelled) return;
         cancelLibraryLoad = runWhenIdle(() => {
-          void usePlayerStore.getState().loadBackendLibrary();
+          void usePlayerStore.getState().loadBackendLibrary().then(() => {
+            ready = true;
+            void flush();
+          });
         }, 1800);
       });
       return initializeOutput();

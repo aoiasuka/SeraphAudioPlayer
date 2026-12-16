@@ -1,7 +1,6 @@
 //! B 站封面下载到本地，前端不再直接访问外域图床。
 use super::prelude::*;
 use crate::ipc::url_guard::{is_https_url_with_host_suffix, BILIBILI_IMAGE_HOST_SUFFIXES};
-use tauri::Emitter;
 
 fn allowed(url: &str) -> bool {
     is_https_url_with_host_suffix(url, BILIBILI_IMAGE_HOST_SUFFIXES)
@@ -77,16 +76,13 @@ pub(crate) async fn backfill_remote_covers(app: &AppHandle) {
             let mut tracks = read_cached_tracks_for_update(&app_for_write)?;
             let changed = apply_covers(&mut tracks, &covers);
             if changed {
-                write_cached_tracks(&app_for_write, tracks)?;
+                write_library_updates(&app_for_write, tracks)?;
             }
             Ok(changed)
         })
         .await;
         match result {
-            Ok(Ok(true)) => {
-                let _ = app.emit("seraph://library-updated", ());
-            }
-            Ok(Ok(false)) => {}
+            Ok(Ok(_)) => {}
             Ok(Err(err)) => tracing::warn!("封面批量保存失败：{err}"),
             Err(err) => tracing::warn!("封面迁移任务异常：{err}"),
         }

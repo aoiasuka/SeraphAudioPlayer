@@ -459,11 +459,14 @@ describe("AnalysisPage (v0.4.6+)", () => {
       fireEvent.keyDown(window, { key: "Escape" });
       expect(container.querySelector(".analysis-preview")).toBeNull();
       expect(state().root).toBe(start);
-      const divider = screen.getAllByRole("separator")[0]!;
+      const [divider, inner] = screen.getAllByRole("separator", { name: "调整上下分屏" }) as [HTMLElement, HTMLElement];
+      expect(inner).toHaveAttribute("aria-valuenow", "269");
       fireEvent.pointerDown(divider, { pointerId: 2, button: 0, clientX: 80, clientY: 540 });
       fireEvent.pointerMove(divider, { pointerId: 2, clientX: 80, clientY: 440 });
+      expect(inner).toHaveAttribute("aria-valuenow", "269");
       expect(state().root).toBe(start);
       fireEvent.pointerUp(divider, { pointerId: 2, clientX: 80, clientY: 440 });
+      expect(inner).toHaveAttribute("aria-valuenow", "269");
       expect(state().root).not.toBe(start);
       expect(state().past).toHaveLength(1);
     } finally {

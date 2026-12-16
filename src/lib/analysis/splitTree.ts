@@ -25,7 +25,11 @@ export interface Divider extends Rect {
   span: number;
   min: number;
   max: number;
+  firstMin: number;
+  secondMin: number;
   parent?: Divider;
+  /** 仅用于本次布局计算的同轴子分隔线。 */
+  children: Divider[];
 }
 
 export const startOf = (d: Divider) => d.horizontal ? d.left : d.top;
@@ -116,7 +120,11 @@ export function arrange(root: LayoutNode, width: number, height: number) {
       if (p.position < position) low = Math.max(low, p.min + 1);
       else high = Math.min(high, p.max - 1);
     }
-    const d = { ...rect, id: n.id, horizontal, position, span, min: low + min, max: high - end, parent };
+    const d: Divider = {
+      ...rect, id: n.id, horizontal, position, span, min: low + min, max: high - end,
+      firstMin: min, secondMin: end, parent, children: [],
+    };
+    parent?.children.push(d);
     dividers.push(d);
     const px = horizontal ? d : xParent, py = horizontal ? yParent : d;
     visit(n.first, horizontal ? { ...rect, width: offset } : { ...rect, height: offset }, px, py);
@@ -180,15 +188,20 @@ function applyPositions(root: LayoutNode, targets: Map<Divider, number>) {
     }
   }
   const ratios = new Map<string, number>();
-  for (const [d, next] of positions) {
-    let start = startOf(d), end = start + d.span;
-    for (let p = d.parent; p; p = p.parent) {
-      if (p.position + 1 === startOf(d)) start = positions.get(p)! + 1;
-      if (p.position - 1 === startOf(d) + d.span) end = positions.get(p)! - 1;
-    }
+  // 从外向内传递新边界。未被拖动的线保留原坐标，只有相邻空间不足时才推移。
+  function place(d: Divider, start: number, end: number) {
+    const desired = positions.get(d) ?? d.position;
+    const next = Math.max(start + d.firstMin, Math.min(end - d.secondMin, desired));
     if (next !== d.position || start !== startOf(d) || end - start !== d.span) {
       ratios.set(d.id, (next - start) / (end - start));
     }
+    for (const child of d.children) {
+      if (child.position < d.position) place(child, start, next - 1);
+      else place(child, next + 1, end);
+    }
+  }
+  for (const d of positions.keys()) {
+    if (!d.parent) place(d, startOf(d), startOf(d) + d.span);
   }
   if (!ratios.size) return root;
   function apply(n: LayoutNode): LayoutNode {

@@ -104,7 +104,7 @@ export function LibraryRepair() {
     setError("");
     try {
       await invoke("repair_library_files", { revision: report?.revision, changes });
-      await usePlayerStore.getState().loadBackendLibrary();
+      await usePlayerStore.getState().loadBackendLibrary(changes.map(change => change.id));
       usePlayerStore.getState().showNotification(`已修复 ${changes.length} 首曲目`);
       setVisible(false);
     } catch (err) {

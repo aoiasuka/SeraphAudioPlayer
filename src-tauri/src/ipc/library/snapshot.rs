@@ -33,6 +33,23 @@ impl Serialize for PlaylistSnapshot {
     }
 }
 
+/// 大批新增时直接从同一快照序列化摘要，避免再构建完整 JSON 对象树。
+pub(crate) struct PlaylistUpdates {
+    pub(super) snapshot: Arc<LibrarySnapshot>,
+    pub(super) ids: Vec<String>,
+}
+
+impl Serialize for PlaylistUpdates {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            self.ids
+                .iter()
+                .filter_map(|id| self.snapshot.get(id))
+                .map(super::storage::TrackMetadata::from),
+        )
+    }
+}
+
 impl LibrarySnapshot {
     pub(crate) fn new(tracks: Vec<ImportedTrack>) -> Self {
         let mut index_by_id = HashMap::with_capacity(tracks.len());

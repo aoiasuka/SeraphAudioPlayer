@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as plan from "@/store/player/plan";
 import { TrackRows } from "./TrackRows";
+import { patchTracks } from "./trackFilters";
 import { isSeparator, useContextMenuStore } from "@/store/contextMenu";
 import { usePlayerStore } from "@/store/player";
 import type { Track } from "@/types/track";
@@ -125,6 +126,10 @@ describe("TrackRows", () => {
       const { rerender } = render(<TrackRows tracks={tracks} empty="空" />);
       const sort = screen.getByLabelText("排序方式");
       fireEvent.change(sort, { target: { value: "title" } });
+      const covered = patchTracks(tracks, [{ ...tracks[0]!, cover: "art.jpg" }]);
+      rerender(<TrackRows tracks={covered} empty="空" />);
+      expect(workers).toHaveLength(1);
+      expect(workers[0]!.terminate).not.toHaveBeenCalled();
       fireEvent.change(sort, { target: { value: "artist" } });
       const newer = [...tracks, makeTrack("new", "New", "0", 180)];
       rerender(<TrackRows tracks={newer} empty="空" />);

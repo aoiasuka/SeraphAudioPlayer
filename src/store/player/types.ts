@@ -353,7 +353,7 @@ export interface PlayerStore {
   deleteUserPlaylist: (playlistId: string) => void;
   deleteTrack: (trackId: string) => Promise<void>;
   deleteTracks: (trackIds: string[]) => Promise<DeleteTracksResult>;
-  loadBackendLibrary: () => Promise<void>;
+  loadBackendLibrary: (ids?: string[]) => Promise<void>;
   importLocalTracks: (
     paths: string[],
     options?: { keepView?: boolean }

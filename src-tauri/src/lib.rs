@@ -57,6 +57,13 @@ pub fn run() {
             ipc::library::inspect_replacement,
             ipc::library::repair_library_files,
             ipc::library::get_playlist,
+            ipc::library::get_library_updates,
+            ipc::library::managed_folders,
+            ipc::library::preview_library_scan,
+            ipc::library::cancel_library_scan,
+            ipc::library::apply_library_scan,
+            ipc::library::inspect_library,
+            ipc::library::complete_library,
             ipc::library::get_track_info,
             ipc::library::delete_track,
             ipc::library::delete_tracks,
@@ -139,6 +146,7 @@ pub fn run() {
         })
         .setup(|app| {
             diagnostics::init(app.handle());
+            ipc::library::start_folder_watch(app.handle());
             if let Ok(app_dir) = app.path().app_data_dir() {
                 seraph_decoder::configure_ffmpeg_search_dirs([app_dir.join("ffmpeg")]);
                 // 本地曲目内嵌封面提取到 covers 目录后经 asset 协议供 <img> 加载，

@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { usePlayerStore } from "@/store/player";
 import type { LibraryView } from "@/types/track";
 import { LibraryRepair } from "@/components/modal/LibraryRepair";
+import { LibraryManager } from "@/components/modal/LibraryManager";
 import { AlbumsPage } from "./main-pages/AlbumsPage";
 import { ArtistsPage } from "./main-pages/ArtistsPage";
 import { LocalPage } from "./main-pages/LocalPage";
@@ -88,7 +89,7 @@ function PageHeader({ view }: { view: Exclude<LibraryView, "analysis"> }) {
             <span className="pointer-events-none hidden whitespace-nowrap font-tw text-[8px] font-bold tracking-wider text-stamp opacity-65 -rotate-3 2xl:block">
               SERAPH ★ VERIFIED
             </span>
-            {view === "local" && <LibraryRepair />}
+            {view === "local" && <><LibraryManager /><LibraryRepair /></>}
             <NowPlayingBadge />
           </div>
         </div>

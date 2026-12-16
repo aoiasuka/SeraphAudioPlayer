@@ -104,6 +104,26 @@ describe("分屏树", () => {
     }
   });
 
+  it("三行仪表拖动下方横线时，只有中间行达到最小高度后才推动上方横线", () => {
+    const tree = split("lower", "vertical",
+      split("upper", "vertical",
+        split("top", "horizontal", leaf("field"), leaf("spectrogram"), 0.29),
+        split("middle", "horizontal", leaf("levels"), leaf("scope"), 0.26)),
+      split("bottom", "horizontal", leaf("loudness"), leaf("spectrum"), 0.23), 0.6);
+    const { dividers, boxes } = arrange(tree, 1400, 900);
+    const lower = dividers.find(d => d.id === "lower")!;
+    const upper = dividers.find(d => d.id === "upper")!;
+    const limit = upper.position + 1 + minimum(leaf("levels"))[1];
+    for (const position of [lower.position + 60, lower.position - 60, limit, limit - 1, lower.min]) {
+      const next = resize(tree, lower, position);
+      const layout = arrange(next, 1400, 900);
+      expect(layout.boxes.field!.height).toBe(upper.position + Math.min(0, position - limit));
+      expect(layout.boxes.loudness!.top).toBe(position + 1);
+      for (const id of meterIds) expect(layout.boxes[id]!.width).toBe(boxes[id]!.width);
+      checkTree(next, 1400, 900);
+    }
+  });
+
   it("内层分隔线先用自身空间，再推动外层，反向拖动也能到达极限", () => {
     const get = (n: LayoutNode, id: string) => arrange(n, 960, 600).dividers.find(d => d.id === id)!;
     const d = get(root, "stereo");
@@ -145,14 +165,17 @@ describe("分屏树", () => {
     checkTree(resize(tree, upper, lower.position), 1700, 800);
   });
 
-  it("联合拖动采用共同范围，保留其他行内的比例", () => {
-    const lines = arrange(root, 960, 600).dividers.filter(d => d.horizontal && d.position === 320);
+  it("联合拖动采用共同范围，右侧分隔线只在示波器缩到最小宽度后移动", () => {
+    const before = arrange(root, 960, 600);
+    const lines = before.dividers.filter(d => d.horizontal && d.position === 320);
     expect(lines).toHaveLength(2);
     for (const position of [0, 410, 960]) {
       const next = resize(root, lines[0]!, position, lines);
       const { boxes } = arrange(next, 960, 600);
       expect(boxes.loudness!.width).toBe(Math.max(224, Math.min(614, position)));
       expect(boxes.levels!.width).toBe(boxes.loudness!.width);
+      const minLeft = boxes.scope!.left + minimum(leaf("scope"))[0] + 1;
+      expect(boxes.field!.left).toBe(Math.max(before.boxes.field!.left, minLeft));
       checkTree(next, 960, 600);
     }
   });

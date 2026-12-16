@@ -95,7 +95,7 @@ pub(crate) fn backfill_content_fingerprints(app: &AppHandle) -> bool {
             }
         }
         if dirty {
-            if let Err(err) = write_cached_tracks(app, tracks) {
+            if let Err(err) = write_library_updates(app, tracks) {
                 tracing::warn!("指纹补扫保存失败：{err}");
                 break;
             }

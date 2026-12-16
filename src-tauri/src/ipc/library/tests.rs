@@ -118,6 +118,24 @@ fn fingerprint_and_spec_only_writes_survive_cold_load_and_summary() {
 }
 
 #[test]
+fn playlist_updates_skip_deleted_ids_and_lyrics() {
+    let mut track = test_imported_track("a", "a.flac", "A");
+    track.lyrics.lines.push(LyricLine::new(10, "pinned"));
+    let snapshot = std::sync::Arc::new(super::snapshot::LibrarySnapshot::new(vec![
+        track,
+        test_imported_track("b", "b.flac", "B"),
+    ]));
+    let json = serde_json::to_value(super::snapshot::PlaylistUpdates {
+        snapshot,
+        ids: vec!["deleted".into(), "a".into()],
+    })
+    .unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 1);
+    assert_eq!(json[0]["id"], "a");
+    assert_eq!(json[0]["lyrics"]["lines"], serde_json::json!([]));
+}
+
+#[test]
 fn cold_reimport_renamed_file_returns_only_final_path_and_pinned_lyrics() {
     let dir = TestLibraryDir::new();
     let old = dir.0.join("old.wav");

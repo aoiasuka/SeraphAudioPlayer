@@ -280,6 +280,12 @@ export function TaskbarLyricsBar() {
       })
       .catch(logBarFailure("监听歌词更新"));
 
+    const updates = listen<string[]>("seraph://library-updated", ids => {
+      if (!disposed && trackIdRef.current && ids.includes(trackIdRef.current)) {
+        setTrackRevision(value => value + 1);
+      }
+    }).catch(logBarFailure("监听曲库更新"));
+
     // 排除规则改了 → hidden 标记变化，重拉当前曲目（规则匹配在后端，条自己不算）
     let unlistenRules: (() => void) | undefined;
     void listen<unknown>(LYRICS_RULES_UPDATED_EVENT, () => {
@@ -299,6 +305,7 @@ export function TaskbarLyricsBar() {
       disposed = true;
       unlisten?.();
       unlistenRules?.();
+      void updates.then(stop => stop?.());
     };
   }, []);
 

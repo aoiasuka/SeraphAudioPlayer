@@ -37,13 +37,10 @@ pub async fn get_playlist(
             super::remote_covers::backfill_remote_covers(&app_for_covers).await;
         });
         tauri::async_runtime::spawn_blocking(move || {
-            let covers_changed = backfill_missing_covers(&app);
+            backfill_missing_covers(&app);
             // LIB5-01：存量曲目补读音轨号、碟号、专辑艺术家（一次性）
-            let positions_changed = backfill_album_positions(&app);
-            let fingerprints_changed = backfill_content_fingerprints(&app);
-            if covers_changed || positions_changed || fingerprints_changed {
-                let _ = app.emit("seraph://library-updated", ());
-            }
+            backfill_album_positions(&app);
+            backfill_content_fingerprints(&app);
             gc_orphan_covers(&app);
         });
     }
@@ -51,6 +48,19 @@ pub async fn get_playlist(
         snapshot,
         include_lyrics: include_lyrics.unwrap_or(true),
     })
+}
+
+#[tauri::command]
+pub async fn get_library_updates(
+    app: AppHandle,
+    ids: Vec<String>,
+) -> Result<super::snapshot::PlaylistUpdates, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = read_library_snapshot(&app)?;
+        Ok(super::snapshot::PlaylistUpdates { snapshot, ids })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

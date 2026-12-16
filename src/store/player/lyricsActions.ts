@@ -1,5 +1,7 @@
 import { invoke, normalizeIpcError, withIpcErrorReason } from "@/lib/tauri";
 import { bytesToBase64 } from "@/lib/base64";
+import { patchTracks } from "@/lib/trackLists";
+import { trackById } from "@/lib/trackIndex";
 import { sanitizeExcludeRules } from "@/lib/lyrics/exclude";
 import { isValidAmllTtmlDbUrl, normalizeAmllTtmlDbUrl } from "@/lib/lyrics/settings";
 import type {
@@ -63,9 +65,8 @@ function replaceTrackLyrics(
   trackId: string,
   lyrics: LyricDocument
 ) {
-  return playlist.map((track) =>
-    track.id === trackId ? { ...track, lyrics, lyricsLoaded: true } : track
-  );
+  const track = trackById(playlist, trackId);
+  return track ? patchTracks(playlist, [{ ...track, lyrics, lyricsLoaded: true }]) : playlist;
 }
 
 // 后端 IpcResult 命令以 `{ code, message }` 对象 reject，旧命令抛字符串——

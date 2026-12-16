@@ -217,6 +217,27 @@ pub(crate) fn write_cached_tracks(
     Ok(())
 }
 
+/// 在持有曲库写锁时使用。只广播提交成功的新增和更新，前端按 ID 取最新摘要。
+pub(super) fn write_library_updates(
+    app: &AppHandle,
+    tracks: Vec<ImportedTrack>,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let previous = read_library_snapshot_for_update(app)?;
+    let ids: Vec<_> = tracks
+        .iter()
+        .filter(|t| previous.get(&t.id) != Some(*t))
+        .map(|t| t.id.clone())
+        .collect();
+    if !ids.is_empty() {
+        write_cached_tracks(app, tracks)?;
+        if let Err(e) = app.emit("seraph://library-updated", &ids) {
+            tracing::warn!("曲库增量通知失败：{e}");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn merge_tracks_into_cache(
     app: &AppHandle,
     tracks: &[ImportedTrack],
@@ -679,10 +700,18 @@ fn track_from_path_with_lyrics(
     covers_dir: Option<&Path>,
     sidecar_lyrics: Option<LyricDocument>,
 ) -> Result<ImportedTrack, String> {
+    read_audio_track(path, covers_dir, sidecar_lyrics, content_fingerprint(path)?)
+}
+
+pub(super) fn read_audio_track(
+    path: &Path,
+    covers_dir: Option<&Path>,
+    sidecar_lyrics: Option<LyricDocument>,
+    fingerprint: String,
+) -> Result<ImportedTrack, String> {
     let metadata = fs::metadata(path)
         .map_err(|err| format!("failed to read file metadata {}: {err}", path.display()))?;
     let path_string = path.to_string_lossy().to_string();
-    let fingerprint = content_fingerprint(path)?;
     let hash = local_track_hash(&path_string);
     // L-2: 一次性探测 magic（带最多 64 字节读取），后续 format/is_dsd 沿用结果。
     let magic_format = audio_format_from_magic(path);
@@ -1040,7 +1069,7 @@ pub(crate) fn backfill_album_positions(app: &AppHandle) -> bool {
             track.album_artist = album_artist.clone();
             changed = true;
         }
-        if changed && write_cached_tracks(app, tracks).is_err() {
+        if changed && write_library_updates(app, tracks).is_err() {
             // 写失败不落标记，下次启动重试
             return false;
         }
@@ -1153,7 +1182,7 @@ pub(crate) fn backfill_missing_covers(app: &AppHandle) -> bool {
             track.cover = cover.clone();
             changed = true;
         }
-        if changed && write_cached_tracks(app, tracks).is_err() {
+        if changed && write_library_updates(app, tracks).is_err() {
             // 写失败不落标记，下次启动重试
             return false;
         }

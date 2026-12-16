@@ -2,6 +2,24 @@ import type { Track } from "@/types/track";
 
 /** 同一个 playlist 数组引用只建一次索引（WeakMap 随数组回收）。 */
 const indexCache = new WeakMap<readonly Track[], Map<string, number>>();
+const idsCache = new WeakMap<Track[], { ids: string[]; set: Set<string> }>();
+
+export function trackIdsInOrder(tracks: Track[]) {
+  let cached = idsCache.get(tracks);
+  if (!cached) {
+    const ids = tracks.map(t => t.id);
+    idsCache.set(tracks, cached = { ids, set: new Set(ids) });
+  }
+  return cached;
+}
+
+/** 仅在 ID、顺序和数量都没有改变时共享。 */
+export function reuseTrackIndex(previous: Track[], next: Track[]) {
+  const index = indexCache.get(previous);
+  if (index) indexCache.set(next, index);
+  const ids = idsCache.get(previous);
+  if (ids) idsCache.set(next, ids);
+}
 
 /**
  * trackId → 在曲库（播放队列）中的下标。PERF-05：曲目列表、歌单详情、最近播放

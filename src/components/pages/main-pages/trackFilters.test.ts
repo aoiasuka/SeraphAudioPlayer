@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { lyricDocument } from "@/lib/lyrics/document";
 import { filterAndSortTracks, groupLibrary, isStreamingTrack, libraryArtists, libraryAlbums } from "./trackFilters";
 import type { Track } from "@/types/track";
+import { cachedTrackOrder, patchTracks } from "./trackFilters";
 
 function makeTrack(overrides: Partial<Track> & { id: string }): Track {
   return {
@@ -29,6 +30,18 @@ const TRACKS: Track[] = [
 ];
 
 describe("filterAndSortTracks", () => {
+  it("五万首只替换一张封面，保留其余对象与标题排序，改标题后失效", () => {
+    const tracks = Array.from({ length: 50_000 }, (_, i) => makeTrack({ id: "local-" + i }));
+    const ordered = filterAndSortTracks(groupLibrary(tracks).local, "", "title");
+    const changed = { ...tracks[42]!, cover: "cover.jpg" };
+    const next = patchTracks(tracks, [changed]);
+    expect(next.filter((t, i) => t === tracks[i])).toHaveLength(49_999);
+    const sorted = cachedTrackOrder(groupLibrary(next).local, "title")!;
+    expect(sorted[ordered.indexOf(tracks[42]!)]).toBe(changed);
+    expect(tracks[42]!.cover).toBe("");
+    const edited = patchTracks(next, [{ ...changed, title: "new title" }]);
+    expect(cachedTrackOrder(groupLibrary(edited).local, "title")).toBeUndefined();
+  });
   it("专辑与艺术家按曲库引用复用，更新标签、导入与删除都会失效", () => {
     const original = [TRACKS[0]!, makeTrack({ id: "bilibili-ignore" })];
     const artists = libraryArtists(original);

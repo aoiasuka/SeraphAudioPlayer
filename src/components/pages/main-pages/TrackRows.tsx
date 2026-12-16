@@ -5,7 +5,7 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { Dialog } from "@/components/ui/dialog";
 import { useVirtualRows } from "@/hooks/useVirtualRows";
 import { formatSeconds } from "@/lib/format";
-import { trackIndexById as sharedTrackIndexById } from "@/lib/trackIndex";
+import { trackIdsInOrder, trackIndexById as sharedTrackIndexById } from "@/lib/trackIndex";
 import { editTemporary } from "@/store/player/plan";
 import { buildTrackMenuEntries } from "@/lib/trackMenu";
 import { cn } from "@/lib/utils";
@@ -60,15 +60,15 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
     [tracks, deferredQuery, order]
   );
   // PLAY6-01：从这个列表点歌，队列就是列表当前显示的内容（含筛选与排序）。
+  const { ids, set: displayIds } = trackIdsInOrder(displayTracks);
   const playScope = useMemo<PlayScope>(
     () => ({
       key: stateKey ?? `tracks:${scopeName}`,
       label: scopeName,
-      trackIds: displayTracks.map((track) => track.id),
+      trackIds: ids,
     }),
-    [displayTracks, scopeName, stateKey]
+    [ids, scopeName, stateKey]
   );
-  const displayIds = useMemo(() => new Set(displayTracks.map((track) => track.id)), [displayTracks]);
   const selectedTracks = useMemo(() => selectedIds.size ? displayTracks.filter((track) => selectedIds.has(track.id)) : [], [displayTracks, selectedIds]);
   const allSelected = displayTracks.length > 0 && selectedTracks.length === displayTracks.length;
   const isFiltering = sorting || query !== deferredQuery;

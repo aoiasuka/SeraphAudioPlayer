@@ -13,6 +13,8 @@ mod dsd_tags;
 mod exclude;
 mod fingerprint;
 mod local_lyrics;
+mod managed;
+pub use managed::*;
 mod lrc_export;
 mod lyrics;
 #[cfg(test)]

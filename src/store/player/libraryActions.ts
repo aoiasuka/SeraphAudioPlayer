@@ -1,7 +1,8 @@
 import { invoke, isTauriRuntime, normalizeIpcError } from "@/lib/tauri";
 import { emptyLyricDocument } from "@/lib/lyrics/document";
 import type { DeleteTracksResult, Track } from "@/types/track";
-import { trackIndexById } from "@/lib/trackIndex";
+import { trackById, trackIndexById } from "@/lib/trackIndex";
+import { patchTracks } from "@/lib/trackLists";
 import { resetNextIndexCache } from "./playbackActions";
 import { matchSession } from "./session";
 import { bumpPlayEpoch, preparingTrackId } from "./playEpoch";
@@ -145,6 +146,10 @@ function dedupeTracksWithLiked(
 export function mergeTracksByPathWithStats(existing: Track[], incoming: Track[]) {
   const remaining = new Map(incoming.map((track) => [track.id, track]));
   const existingIds = trackIndexById(existing);
+  if (existingIds.size === existing.length && [...remaining.keys()].every(id => id.startsWith("local-") && existingIds.has(id))) {
+    const changes = [...remaining.values()].map(t => mergeIncomingTrack(existing[existingIds.get(t.id)!]!, t));
+    return { playlist: patchTracks(existing, changes), addedCount: 0, updatedCount: changes.length };
+  }
   const fallback = new Map<string, Track>();
   for (const track of remaining.values()) {
     if (!existingIds.has(track.id)) fallback.set(trackMergeKey(track), track);
@@ -571,11 +576,10 @@ export function createLibraryActions(
         title: track.title,
         artist: track.artist,
       });
-      set((state) => ({
-        playlist: state.playlist.map((item) =>
-          item.id === track.id ? { ...item, cover } : item
-        ),
-      }));
+      set((state) => {
+        const current = trackById(state.playlist, track.id);
+        return current ? { playlist: patchTracks(state.playlist, [{ ...current, cover }]) } : {};
+      });
       get().showNotification("封面匹配成功");
       return true;
     } catch (err) {
@@ -589,7 +593,23 @@ export function createLibraryActions(
     }
   },
 
-  loadBackendLibrary: async () => {
+  loadBackendLibrary: async (ids) => {
+    if (ids) {
+      if (!ids.length) return;
+      const sequence = libraryLoadSequence;
+      const revision = localImportRevision;
+      try {
+        const rows = await invoke<Track[]>("get_library_updates", { ids });
+        if (sequence !== libraryLoadSequence || revision !== localImportRevision) {
+          return get().loadBackendLibrary(ids);
+        }
+        const updates = rows.map(t => ({ ...t, lyrics: emptyLyricDocument(), lyricsLoaded: false }));
+        set(state => ({ playlist: patchTracks(state.playlist, updates) }));
+      } catch (error) {
+        get().showNotification(`曲库更新失败：${normalizeIpcError(error).message}`, "error");
+      }
+      return;
+    }
     const request = ++libraryLoadSequence;
     const revision = localImportRevision;
     try {
