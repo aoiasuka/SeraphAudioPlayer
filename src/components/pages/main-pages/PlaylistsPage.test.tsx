@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { lyricDocument } from "@/lib/lyrics/document";
@@ -52,6 +53,18 @@ it("单击标题只选中，播放按钮强制起播并使用歌单队列", () =
   expect(load).toHaveBeenCalledWith(1, { scope });
   fireEvent.click(screen.getByRole("button", { name: "播放 曲目 1" }));
   expect(load).toHaveBeenCalledWith(1, { scope, forcePlay: true });
+});
+
+it("双击歌单内的播放按钮只起播一次，双击上移不会起播", async () => {
+  const user = userEvent.setup();
+  const loadTrack = vi.fn();
+  usePlayerStore.setState({ loadTrack, isPlaying: true });
+  render(<PlaylistsPage />);
+  await user.click(screen.getByText("大歌单"));
+  await user.dblClick(screen.getByRole("button", { name: "播放 曲目 1" }));
+  expect(loadTrack).toHaveBeenCalledTimes(1);
+  await user.dblClick(screen.getAllByLabelText("上移")[3]!);
+  expect(loadTrack).toHaveBeenCalledTimes(1);
 });
 
 it("BUG-07：打开的歌单被删除后回到列表，且不在渲染期间更新父组件", () => {

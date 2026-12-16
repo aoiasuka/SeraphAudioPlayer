@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { Profiler } from "react";
+import { useImmersiveStore } from "@/store/immersive";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { lyricDocument } from "@/lib/lyrics/document";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,6 +41,29 @@ describe("歌词滚动跟随", () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("沉浸时卸载侧栏逐字时钟，进度更新不再渲染，退出时定位最新句", () => {
+    const lines = [0, 5000].map((startMs) => {
+      const text = String(startMs);
+      return { startMs, text, words: [{ startMs, text, endMs: startMs + 5000 }] };
+    });
+    usePlayerStore.setState({ currentTime: 1, isPlaying: true, playlist: [{ ...tracks[0]!, lyrics: lyricDocument(lines) }] });
+    const commits = vi.fn();
+    render(<Profiler id="sidebar" onRender={commits}><LyricsPanel /></Profiler>);
+    expect(screen.getByTestId("karaoke-line").textContent).toBe("0");
+    const advance = (start: number) => {
+      commits.mockClear();
+      for (let i = 1; i <= 10; i++) act(() => usePlayerStore.setState({ currentTime: start + i / 10 }));
+      return commits.mock.calls.length;
+    };
+    expect(advance(1)).toBeGreaterThanOrEqual(10);
+    act(() => useImmersiveStore.getState().open());
+    expect(screen.queryByTestId("karaoke-line")).toBeNull();
+    expect(advance(5)).toBe(0);
+    act(() => useImmersiveStore.getState().close());
+    expect(screen.getByTestId("karaoke-line").textContent).toBe("5000");
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "instant" });
   });
 
   it("手动滚动后切到有前奏的新歌，立即回到开头", () => {

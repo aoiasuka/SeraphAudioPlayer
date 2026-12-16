@@ -85,21 +85,6 @@ impl Demand {
             }
         }
     }
-
-    /// 采样点数和供帧周期只影响输出。仪表种类改变时才需要重建连续分析。
-    fn same_features(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Sidebar, Self::Sidebar) => true,
-            (Self::Analysis(a), Self::Analysis(b)) => {
-                a.spectrum == b.spectrum
-                    && a.loudness == b.loudness
-                    && a.levels == b.levels
-                    && a.field == b.field
-                    && a.scope == b.scope
-            }
-            _ => false,
-        }
-    }
 }
 
 /// 侧栏频谱的一帧。经 `visualizer_wire` 编码成二进制后出 IPC（VIZ-01）。
@@ -355,14 +340,28 @@ impl AnalysisHub {
             self.analysis.reset_session();
             self.loudness_session = measures_loudness.then(|| session.clone());
         }
-        let restart = previous.is_none_or(|old| {
-            old.request != subscription.request || !old.demand.same_features(subscription.demand)
-        });
-        if idle || restart || reset {
-            self.reset_continuity();
-            return true;
+        // SOLO 不改变轮询身份。只重置中断的仪表，避免丢弃响度的连续样本。
+        if !idle && !reset {
+            if let Some(old) = previous.filter(|old| old.request == subscription.request) {
+                match (old.demand, subscription.demand) {
+                    (Demand::Sidebar, Demand::Sidebar) => return false,
+                    (Demand::Analysis(a), Demand::Analysis(b)) if a.loudness == b.loudness => {
+                        if a.spectrum != b.spectrum {
+                            if let Some(fft) = &self.spectrum {
+                                fft.reset();
+                            }
+                        }
+                        if a.scope != b.scope {
+                            self.analysis.reset_waveform();
+                        }
+                        return false;
+                    }
+                    _ => {}
+                }
+            }
         }
-        false
+        self.reset_continuity();
+        true
     }
 
     fn compute(
@@ -661,6 +660,101 @@ mod tests {
         hub.prepare_subscription(&next, Some(&immersive), false, false);
         assert!(hub.analysis.snapshot().integrated_lufs.is_none());
         assert!(hub.analysis.snapshot().true_peak_max_db.is_none());
+    }
+
+    #[test]
+    fn solo_preserves_loudness_and_waterfall_and_drops_hidden_buffers() {
+        let mut hub = AnalysisHub::new(TapMeta {
+            channels: 2,
+            sample_rate: 48_000,
+        });
+        let all = Subscription {
+            request: FrameRequest::default(),
+            demand: Demand::Analysis(AnalysisDemand::default()),
+            renewed_at: Instant::now(),
+            revision: 1,
+        };
+        let field = Subscription {
+            demand: Demand::Analysis(AnalysisDemand {
+                scope: false,
+                levels: false,
+                ..AnalysisDemand::default()
+            }),
+            ..all.clone()
+        };
+        let samples = [0.3, 0.3, -0.3, -0.3].repeat(96_000);
+        hub.prepare_subscription(&all, None, false, true);
+        let before = hub.compute(&samples, &all, 1).unwrap().analysis.unwrap();
+        assert!(before.short_term_lufs.is_some());
+        assert!(!hub.prepare_subscription(&field, Some(&all), false, false));
+        let solo = hub
+            .compute(&samples[..1024], &field, 2)
+            .unwrap()
+            .analysis
+            .unwrap();
+        assert!(solo.waveform.is_empty());
+        assert!(solo.short_term_lufs.is_some() && solo.integrated_lufs.is_some());
+        assert_eq!(solo.spectrum.len(), 96);
+        assert!(!hub.prepare_subscription(&all, Some(&field), false, false));
+        let after = hub
+            .compute(&samples[..1024], &all, 3)
+            .unwrap()
+            .analysis
+            .unwrap();
+        assert!(after.short_term_lufs.is_some());
+        assert_eq!(after.spectrum.len(), 96);
+        assert_eq!(after.waveform.len(), 1024);
+    }
+
+    #[test]
+    #[ignore = "手动测量同一段合成音频的分析计算和二进制帧大小"]
+    fn measure_solo_frames() {
+        let samples: Vec<_> = (0..768)
+            .flat_map(|i| {
+                let s = (i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.3;
+                [s, -s]
+            })
+            .collect();
+        for (name, levels, field, scope) in [
+            ("all", true, true, true),
+            ("scope", false, false, true),
+            ("field", false, true, false),
+        ] {
+            let mut hub = AnalysisHub::new(TapMeta {
+                channels: 2,
+                sample_rate: 48_000,
+            });
+            let sub = Subscription {
+                request: FrameRequest {
+                    session_id: "track".into(),
+                    request_id: "track:1".into(),
+                },
+                demand: Demand::Analysis(AnalysisDemand {
+                    levels,
+                    field,
+                    scope,
+                    field_points: 960,
+                    ..AnalysisDemand::default()
+                }),
+                renewed_at: Instant::now(),
+                revision: 1,
+            };
+            let mut times = vec![];
+            let mut bytes = 0;
+            for i in 0..1100 {
+                let start = Instant::now();
+                let frame = hub.compute(&samples, &sub, i).unwrap().analysis.unwrap();
+                if i >= 100 {
+                    times.push(start.elapsed().as_nanos());
+                    bytes = encode_analysis_frame(&frame).len();
+                }
+            }
+            times.sort_unstable();
+            println!(
+                "{name} {bytes} bytes P50 {} ns P95 {} ns",
+                times[499], times[949]
+            );
+        }
     }
 
     #[test]

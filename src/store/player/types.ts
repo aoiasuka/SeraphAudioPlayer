@@ -321,7 +321,7 @@ export interface PlayerStore {
   setActiveView: (view: LibraryView) => void;
   seek: (sec: number) => void;
   tick: () => void;
-  setVolume: (v: number) => void;
+  setVolume: (v: number, dragStart?: number) => void;
   toggleMute: () => void;
   toggleShuffle: () => void;
   toggleLoop: () => void;

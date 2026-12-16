@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke, isTauriRuntime } from "@/lib/tauri";
 import { AnalysisPage } from "./AnalysisPage";
 import { useAnalysisSettingsStore } from "@/store/analysisSettings";
 import { usePlayerStore } from "@/store/player";
@@ -11,7 +12,7 @@ vi.mock("@/lib/tauri", async (importOriginal) => {
   return {
     ...actual,
     invoke: vi.fn(async () => null),
-    isTauriRuntime: () => false, // 测试走纯浏览器（模拟器）路径
+    isTauriRuntime: vi.fn(() => false), // 测试走纯浏览器（模拟器）路径
   };
 });
 
@@ -30,7 +31,36 @@ describe("AnalysisPage (v0.4.6+)", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
+    vi.mocked(isTauriRuntime).mockReturnValue(false);
     vi.unstubAllGlobals();
+  });
+
+  it("桌面 SOLO 动态收窄取帧需求，保留会话、瀑布和响度", async () => {
+    vi.useFakeTimers();
+    vi.mocked(isTauriRuntime).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValue(new ArrayBuffer(0));
+    usePlayerStore.setState({ isPlaying: true });
+    render(<AnalysisPage />);
+    const read = async () => {
+      await act(() => vi.advanceTimersByTimeAsync(40));
+      return vi.mocked(invoke).mock.lastCall![1]!;
+    };
+    const all = await read();
+    expect(all.demand).toMatchObject({ levels: true, scope: true, field: true });
+    fireEvent.doubleClick(screen.getByText(/OSCILLOSCOPE ·/));
+    expect(await read()).toMatchObject({
+      request: all.request,
+      demand: { levels: false, scope: true, field: false, fieldPoints: 0, spectrum: true, loudness: true },
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.doubleClick(screen.getByText(/SOUND FIELD ·/));
+    expect(await read()).toMatchObject({
+      request: all.request,
+      demand: { levels: false, scope: false, field: true, spectrum: true, loudness: true },
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(await read()).toEqual(all);
   });
 
   it("渲染六个仪表面板", () => {

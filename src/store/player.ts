@@ -106,7 +106,7 @@ function normalizeLyricsPosition(value: unknown) {
 
 export function migratePersistedPlayerState(persistedState: unknown) {
   const state = asRecord(persistedState);
-  const volume = clampVolume(state.volume, 0.7);
+  const volume = clampVolume(state.volume, state.isMuted === true ? 0 : 0.7);
   const replayGainMode: ReplayGainMode =
     state.replayGainMode === "track" || state.replayGainMode === "album" ? state.replayGainMode : "off";
   return {
@@ -117,9 +117,9 @@ export function migratePersistedPlayerState(persistedState: unknown) {
         : null,
     persistedCurrentTime: Math.max(0, finiteNumber(state.persistedCurrentTime, 0)),
     recentTrackIds: stringArray(state.recentTrackIds).slice(0, 12),
-    volume,
-    isMuted: typeof state.isMuted === "boolean" ? state.isMuted : volume === 0,
-    previousVolume: clampVolume(state.previousVolume, 0.7),
+    volume: state.isMuted === true ? 0 : volume,
+    isMuted: state.isMuted === true || volume === 0,
+    previousVolume: state.isMuted === true && volume > 0 ? volume : clampVolume(state.previousVolume, 0.7),
     shuffleMode: state.shuffleMode === true,
     loopMode: state.loopMode === true,
     liked: sanitizeLiked(state.liked),

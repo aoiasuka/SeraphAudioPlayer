@@ -26,6 +26,7 @@ import {
 import { describeLyricSource, isUnsyncedLyrics, lyricLines } from "@/lib/lyrics/document";
 import { cn } from "@/lib/utils";
 import { showContextMenu, type ContextMenuEntry } from "@/store/contextMenu";
+import { useImmersiveStore } from "@/store/immersive";
 import { usePlayerStore } from "@/store/player";
 import type { LyricGroup } from "@/lib/lyrics/activeLine";
 import type { LyricLine, LyricWord, OnlineLyricsCandidate } from "@/types/track";
@@ -123,13 +124,16 @@ export function LyricsPanel() {
     null;
 
   // 纯文本歌词只有合成的假时间轴：静态展示，不高亮、不跟随、不 seek（BUG-03）
+  // 沉浸页仍借用这里的在线匹配弹窗。清空活动范围即可卸载逐字时钟。
+  const hidden = useImmersiveStore((s) => s.isOpen);
   const unsynced = isUnsyncedLyrics(track);
+  const followLyrics = !hidden && !unsynced;
   // FE-02：面板不直接订阅播放位置。位置约每 250 ms 变一次，此前整个面板（几百行歌词）
   // 跟着重渲染；现在三个选择器只在「活动句集合 / 主句 / 是否间奏」变化时才触发重渲染，
   // 逐字高亮需要的连续位置由活动行自己订阅（ActiveKaraokeLine）。沉浸页是同一做法。
   // 歌词定位按可听位置（毫秒）：引擎进度减去输出延迟（进度条等仍用原始 currentTime）。
   const rangeAt = (s: { currentTime: number; outputLatency: number }) =>
-    unsynced
+    !followLyrics
       ? NO_ACTIVE_RANGE
       : activeVisibleRange(resolvedGroups, lyricsPositionMs(s.currentTime, s.outputLatency));
   // 主句（滚动与逐字锚定）+ 仍在唱的更早句（对唱重叠 / 和声延续）一起高亮
@@ -139,7 +143,7 @@ export function LyricsPanel() {
   // 逐字来源带行结束时间：一句唱完且距下一句尚远时，当前句淡出（间奏）
   const intermission = usePlayerStore(
     (s) =>
-      !unsynced &&
+      followLyrics &&
       isInIntermission(resolvedGroups, activeIdx, lyricsPositionMs(s.currentTime, s.outputLatency))
   );
 
@@ -160,6 +164,10 @@ export function LyricsPanel() {
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    if (hidden) {
+      lastScrollContextRef.current = null;
+      return;
+    }
     const previous = lastScrollContextRef.current;
     const contentChanged = previous?.trackId !== trackId || previous.groups !== lyricGroups;
     const resized = previous?.padding !== centerPadding;
@@ -177,7 +185,7 @@ export function LyricsPanel() {
       top: Math.max(0, top),
       behavior: contentChanged || resized ? "instant" : "smooth",
     });
-  }, [activeIdx, centerPadding, trackId, lyricGroups]);
+  }, [activeIdx, centerPadding, trackId, lyricGroups, hidden]);
 
   // 发现16：监听用户手动滚动（wheel / pointerdown），记录时间戳
   useEffect(() => {

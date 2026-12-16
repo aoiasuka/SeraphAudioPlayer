@@ -39,15 +39,6 @@ function clampVolume(volume: number) {
   return Math.max(0, Math.min(1, volume));
 }
 
-// H-2：跟踪“最近一次非零音量”。拖动音量条到 0 时会连续触发 setVolume(0.05)…(0)，
-// 若用上一次 set 的采样值（≈0）作为 previousVolume，取消静音只会恢复到 1-3%。
-// 用户拖动前真正的响度是最后一个非零采样，用它作为恢复基准。
-let lastNonZeroVolume = 0.7;
-
-export function rememberNonZeroVolume(volume: number) {
-  if (volume > 0) lastNonZeroVolume = volume;
-}
-
 function cancelQueuedVolumeCommand() {
   if (volumeDebounce.timer !== null) {
     window.clearTimeout(volumeDebounce.timer);
@@ -299,34 +290,29 @@ export function createPlaybackActions(
 
   tick: () => tickBrowserPlayback(set, get),
 
-  setVolume: (v) => {
+  setVolume: (v, dragStart) => {
     const volume = clampVolume(v);
-    if (get().volume === volume) return;
-
-    // H-2：先记录本次非零音量，再处理归零。这样滑到 0 时 previousVolume 取到的是
-    // 拖动前真正的响度，而非倒数第二个≈0 的采样。
-    rememberNonZeroVolume(volume);
-    queueVolumeCommand(volume);
-    set((state) => {
-      const next: Partial<PlayerStore> = { volume, isMuted: volume === 0 };
-      if (volume === 0 && state.volume > 0) next.previousVolume = lastNonZeroVolume;
-      return next;
-    });
+    const state = get();
+    if (state.volume === volume) return;
+    if (volume === 0) {
+      sendVolumeCommandNow(0);
+      set({ volume, isMuted: true, previousVolume: (dragStart ?? state.volume) || state.previousVolume });
+    } else {
+      queueVolumeCommand(volume);
+      set({ volume, isMuted: false });
+    }
   },
 
   toggleMute: () => {
-    const { isMuted, volume, previousVolume } = get();
+    const { isMuted, previousVolume } = get();
     if (!isMuted) {
       // 静音前记录当前响度，作为取消静音的恢复基准
-      rememberNonZeroVolume(volume);
-      sendVolumeCommandNow(0);
-      set({ previousVolume: volume > 0 ? volume : lastNonZeroVolume, volume: 0, isMuted: true });
+      get().setVolume(0);
       get().showNotification("已静音");
       return;
     }
 
-    const restoredVolume = clampVolume(previousVolume || lastNonZeroVolume || 0.7);
-    rememberNonZeroVolume(restoredVolume);
+    const restoredVolume = clampVolume(previousVolume) || 0.7;
     sendVolumeCommandNow(restoredVolume);
     set({ volume: restoredVolume, isMuted: false });
     get().showNotification(`音量恢复到 ${Math.round(restoredVolume * 100)}%`);

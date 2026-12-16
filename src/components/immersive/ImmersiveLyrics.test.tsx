@@ -55,7 +55,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstub
 describe.each(["lyrics", "analysis"] as const)("沉浸 %s 模式的歌词", (mode) => {
   beforeEach(() => useImmersiveStore.setState({ isOpen: true, mode }));
 
-  it("当前句与正常模式逐字同步，换句和切歌重新打字，字号与译文切换不中断", async () => {
+  it("隐藏侧栏暂停打字，沉浸页换句和切歌重新打字，字号与译文切换不中断", async () => {
     vi.useFakeTimers();
     await act(async () => { render(<Harness />); });
     const immersive = screen.getByRole("region", { name: "沉浸播放" });
@@ -63,12 +63,12 @@ describe.each(["lyrics", "analysis"] as const)("沉浸 %s 模式的歌词", (mod
     const typed = () => immersive.querySelector(".immersive-lyric-typing .type-caret")?.textContent;
     const normalTyped = () => normal.querySelector(".type-caret")?.textContent;
     expect(typed()).toBe("");
-    expect(typed()).toBe(normalTyped());
+    expect(normalTyped()).toBeUndefined();
     expect(within(immersive).getByText("第一句译文")).toBeVisible();
 
     act(() => vi.advanceTimersByTime(160));
     expect(typed()).toBe("Fi");
-    expect(typed()).toBe(normalTyped());
+    expect(normalTyped()).toBeUndefined();
     fireEvent.click(within(immersive).getByRole("button", { name: "放大歌词字号" }));
     fireEvent.click(within(immersive).getByRole("button", { name: "显示译文" }));
     act(() => usePlayerStore.setState({ currentTime: 16 }));
@@ -79,16 +79,19 @@ describe.each(["lyrics", "analysis"] as const)("沉浸 %s 模式的歌词", (mod
     expect(within(immersive).getByRole("button", { name: /First line/ })).toHaveTextContent("First line");
     act(() => vi.advanceTimersByTime(160));
     expect(typed()).toBe("Se");
-    expect(typed()).toBe(normalTyped());
+    expect(normalTyped()).toBeUndefined();
     act(() => vi.advanceTimersByTime(1000));
     expect(typed()).toBe("Second line");
 
     // 同时间戳、同文本的新曲目也必须重新开始动画。
     act(() => usePlayerStore.setState({ currentTrackIndex: 1 }));
     expect(typed()).toBe("");
-    expect(typed()).toBe(normalTyped());
+    expect(normalTyped()).toBeUndefined();
     act(() => vi.advanceTimersByTime(80));
     expect(typed()).toBe("S");
+    act(() => useImmersiveStore.getState().close());
+    act(() => vi.advanceTimersByTime(160));
+    expect(normalTyped()).toBe("Se");
   });
 
   it("侧栏隐藏时匹配弹窗仍可见，复用自动搜索、手动搜索和应用歌词流程", async () => {

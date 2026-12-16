@@ -217,6 +217,42 @@ describe("后端下一首预览", () => {
     expect(get().playbackQueuePreview).toEqual(off);
   });
 
+  it("大队列按确认版本重排，缓存路径变化随补丁传入，版本失配重发紧凑快照", async () => {
+    const playlist = Array.from({ length: 300 }, (_, i) => ({ ...tracks[0]!, id: String(i) }));
+    set({ playlist });
+    await syncPlaybackQueue(get, set);
+    const first = invokeMock.mock.calls[0]![1]!;
+    const baseRevision = (first.sync as { revision: string }).revision;
+    const temporary = { ...playlist[0]!, path: "temp.flac" };
+    const next = playlist.slice();
+    next[0] = temporary;
+    next[299] = { ...playlist[299]!, path: "updated.flac" };
+    set({
+      playlist: next,
+      currentTrackIndex: 299,
+      playbackQueuePreview: { ...preview, temporary: [{ track: playlist[0]!, entryId: 4 }] },
+      playScope: {
+        key: "filtered", label: "筛选", trackIds: next.slice(10).reverse().map(t => t.id),
+      },
+    });
+    invokeMock.mockRejectedValueOnce({ code: "queue_revision_mismatch", message: "queue_revision_mismatch" });
+    await syncPlaybackQueue(get, set);
+    const row = ["299", "updated.flac", "a", "Artist", "Album", "", 180];
+    const patch = invokeMock.mock.calls[1]![1]!;
+    expect(patch).not.toHaveProperty("tracks");
+    expect(patch.sync).toMatchObject({ extras: [{ id: "0", path: "temp.flac" }] });
+    expect(patch).toMatchObject({ currentTrackIndex: 0, sync: { patch: {
+      baseRevision, order: [300, ...Array.from({ length: 289 }, (_, i) => 298 - i)], changes: [row],
+    } } });
+    const full = invokeMock.mock.calls[2]![1]!;
+    expect(full.sync).not.toHaveProperty("patch");
+    expect(full.tracks).toHaveLength(290);
+    expect((full.tracks as unknown[])[0]).toEqual(row);
+    set({ loopMode: true });
+    await syncPlaybackQueue(get, set);
+    expect(invokeMock.mock.calls[3]![1]!).not.toHaveProperty("tracks");
+  });
+
   it("切歌只同步选择，曲库内容变化才发送 tracks", async () => {
     await syncPlaybackQueue(get, set);
     const initial = invokeMock.mock.calls[0]![1]!;

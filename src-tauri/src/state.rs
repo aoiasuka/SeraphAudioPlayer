@@ -107,6 +107,8 @@ struct PlaybackQueue {
 #[serde(rename_all = "camelCase")]
 pub struct QueueSyncToken {
     #[serde(default)]
+    patch: Option<QueuePatch>,
+    #[serde(default)]
     scope: Option<String>,
     #[serde(default)]
     selection: Option<u64>,
@@ -117,6 +119,15 @@ pub struct QueueSyncToken {
     pub sequence: u64,
     #[serde(default)]
     resume: Option<QueueResume>,
+}
+
+/// 下标指向已确认的旧队列，新增或修改的曲目紧接在旧队列之后。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueuePatch {
+    base_revision: String,
+    order: Vec<usize>,
+    changes: Vec<PlaybackQueueTrack>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -716,6 +727,33 @@ impl PlaybackQueue {
         }) {
             return Ok(self.preview());
         }
+        // 先完整校验基准版本与下标，失败时不修改播放计划，前端会重发完整快照。
+        let tracks = if let Some(patch) = sync.patch.take() {
+            let mismatch = crate::ipc::error::QUEUE_REVISION_MISMATCH;
+            if !self.sync_token.as_ref().is_some_and(|previous| {
+                previous.client_id == sync.client_id && previous.revision == patch.base_revision
+            }) {
+                return Err(mismatch.into());
+            }
+            let base = self.tracks.len();
+            let mut seen = vec![false; base + patch.changes.len()];
+            let mut next = Vec::with_capacity(patch.order.len().min(seen.len()));
+            for i in patch.order {
+                let used = seen.get_mut(i).ok_or(mismatch)?;
+                if *used {
+                    return Err(mismatch.into());
+                }
+                *used = true;
+                next.push(if i < base {
+                    self.tracks[i].clone()
+                } else {
+                    patch.changes[i - base].clone()
+                });
+            }
+            Some(next)
+        } else {
+            tracks
+        };
         if tracks.is_none()
             && !self.sync_token.as_ref().is_some_and(|previous| {
                 previous.client_id == sync.client_id && previous.revision == sync.revision
@@ -1118,6 +1156,7 @@ mod tests {
 
     fn sync_token(revision: &str, sequence: u64) -> QueueSyncToken {
         QueueSyncToken {
+            patch: None,
             scope: None,
             selection: None,
             extras: vec![],
@@ -1126,6 +1165,51 @@ mod tests {
             sequence,
             resume: None,
         }
+    }
+
+    #[test]
+    fn compact_queue_and_revision_bound_patch_preserve_paths_and_order() {
+        // 与前端紧凑快照字段顺序一致。Tauri 命令参数由 JSON Value 反序列化。
+        let items: Vec<PlaybackQueueTrack> = serde_json::from_value(serde_json::json!([
+            ["a", "a.flac", "Title", "Artist", "Album", "cover", 185],
+            ["b", "b.flac", "", "", "", "", 60],
+            ["c", "c.flac", "", "", "", "", 90]
+        ]))
+        .unwrap();
+        let mut queue = PlaybackQueue::default();
+        queue
+            .sync_update(Some(items), 0, vec![], false, false, sync_token("v1", 1))
+            .unwrap();
+        let patch = |base: &str, order| {
+            let mut changes = tracks(&["c"]);
+            changes[0].path = "new.flac".into();
+            QueueSyncToken {
+                patch: Some(QueuePatch {
+                    base_revision: base.into(),
+                    order,
+                    changes,
+                }),
+                ..sync_token("v2", 2)
+            }
+        };
+        for invalid in [
+            patch("old", vec![0]),
+            patch("v1", vec![4]),
+            patch("v1", vec![1, 1]),
+        ] {
+            assert!(queue
+                .sync_update(None, 0, vec![], false, false, invalid)
+                .is_err());
+            assert_eq!(queue.tracks.len(), 3);
+        }
+        queue
+            .sync_update(None, 0, vec![], false, false, patch("v1", vec![3, 0]))
+            .unwrap();
+        assert_eq!(queue.tracks.len(), 2);
+        assert_eq!(queue.tracks[0].path, "new.flac");
+        assert_eq!(queue.tracks[1].title, "Title");
+        assert_eq!(queue.tracks[1].duration, 185);
+        assert_eq!(queue.index_by_id["a"], 1);
     }
 
     #[test]

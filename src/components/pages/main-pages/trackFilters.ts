@@ -68,7 +68,17 @@ function normalizeQuery(query: string) {
 // 曲目与列表按 store 的不可变引用失效；旧曲库被释放后缓存也可回收。
 const searchFields = new WeakMap<Track, string[]>();
 const sortedLists = new WeakMap<Track[], Map<TrackSortKey, Track[]>>();
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+export const trackCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+export function cachedTrackOrder(tracks: Track[], key: TrackSortKey) {
+  return key === "default" ? tracks : sortedLists.get(tracks)?.get(key);
+}
+
+export function cacheTrackOrder(tracks: Track[], key: TrackSortKey, ordered: Track[]) {
+  let cache = sortedLists.get(tracks);
+  if (!cache) sortedLists.set(tracks, cache = new Map());
+  cache.set(key, ordered);
+}
 
 const orderedFields = new WeakMap<Track[], string[][]>();
 
@@ -96,17 +106,12 @@ export function filterAndSortTracks(
   const needle = normalizeQuery(query);
   let ordered = tracks;
   if (sortKey !== "default") {
-    let cached = sortedLists.get(tracks);
-    if (!cached) {
-      cached = new Map();
-      sortedLists.set(tracks, cached);
-    }
-    const existing = cached.get(sortKey);
+    const existing = cachedTrackOrder(tracks, sortKey);
     if (existing) ordered = existing;
     else {
       ordered = [...tracks].sort((a, b) => sortKey === "duration"
-        ? a.duration - b.duration : collator.compare(a[sortKey], b[sortKey]));
-      cached.set(sortKey, ordered);
+        ? a.duration - b.duration : trackCollator.compare(a[sortKey], b[sortKey]));
+      cacheTrackOrder(tracks, sortKey, ordered);
     }
   }
   if (!needle) return ordered;

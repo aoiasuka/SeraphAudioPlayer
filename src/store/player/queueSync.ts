@@ -6,10 +6,10 @@ import type { QueueTrack, PlaybackQueuePreview, PlayScope, PlayerStore, PlayerSt
 const clientId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 let sequence = 0;
 let contentSequence = 0;
-let acknowledgedRevision: string | null = null;
+let confirmedQueue: { revision: string; queue: Track[] } | null = null;
 let acknowledged: { state: PlayerStore; preview: PlaybackQueuePreview } | null = null;
-const contents = new WeakMap<Track[], { revision: string; tracks: ReturnType<typeof playbackQueueArgs>["tracks"] }>();
-let lastContent: { playlist: Track[]; content: NonNullable<ReturnType<typeof contents.get>> } | null = null;
+const revisions = new WeakMap<Track[], string>();
+let lastContent: { queue: Track[]; revision: string } | null = null;
 const pending = new Set<{ state: PlayerStore; sequence: number; promise: Promise<void> }>();
 
 let scopeMemo: { playlist: Track[]; scope: PlayScope; tracks: Track[]; ids: Set<string> } | null = null;
@@ -62,7 +62,7 @@ function sameQueueState(a: PlayerStore, b: PlayerStore) {
 /** 重新建立桌面连接或重置 store 后，使下一次同步发送完整快照。 */
 export function resetPlaybackQueueSync() {
   sequence += 1;
-  acknowledgedRevision = null;
+  confirmedQueue = null;
   acknowledged = null;
   lastContent = null;
   pending.clear();
@@ -83,19 +83,33 @@ export function acceptPreview(get: PlayerStoreGet, set: PlayerStoreSet, preview:
   return confirmed;
 }
 
-export function playbackQueueArgs(get: PlayerStoreGet) {
-  const state = get();
-  const { recentTrackIds, shuffleMode, loopMode } = state;
-  const queue = playbackQueueTracks(state);
-  const currentTrackIndex = queueIndex(state, queue);
+const COMPACT_QUEUE_SIZE = 256;
 
-  return {
-    tracks: queue.map(queueTrack),
-    currentTrackIndex,
-    recentTrackIds,
-    shuffleMode,
-    loopMode,
-  };
+function sameTrack(a: Track, b: Track) {
+  return a === b || (a.id === b.id && a.path === b.path && a.title === b.title &&
+    a.artist === b.artist && a.album === b.album && a.cover === b.cover && a.duration === b.duration);
+}
+
+// Serde 支持按字段顺序读取结构体。这里与 Rust PlaybackQueueTrack 的声明顺序保持一致。
+function compactTrack({ id, path, title, artist, album, cover, duration }: Track) {
+  return [id, path, title, artist, album, cover, duration] as const;
+}
+
+function queuePatch(base: { revision: string; queue: Track[] }, queue: Track[]) {
+  const indices = trackIndexById(base.queue);
+  const order: number[] = [];
+  const changes: ReturnType<typeof compactTrack>[] = [];
+  for (const track of queue) {
+    const index = indices.get(track.id);
+    if (index !== undefined && sameTrack(track, base.queue[index]!)) {
+      order.push(index);
+    } else {
+      order.push(base.queue.length + changes.length);
+      changes.push(compactTrack(track));
+    }
+  }
+  if (changes.length === queue.length) return null;
+  return { baseRevision: base.revision, order, changes };
 }
 
 export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Promise<void> {
@@ -107,22 +121,16 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
       state.playbackQueuePreview === acknowledged.preview) return Promise.resolve();
 
   const queue = playbackQueueTracks(state);
-  let content = contents.get(queue);
-  if (!content) {
-    // 手动编辑歌词等更新会替换 playlist 引用，但不改变播放队列元数据；沿用原版本。
-    const sameContent = lastContent && queue.length === lastContent.playlist.length &&
-      queue.every((track, index) => {
-        const previous = lastContent!.playlist[index];
-        return track === previous || (previous !== undefined && track.id === previous.id && track.path === previous.path &&
-          track.title === previous.title && track.artist === previous.artist && track.album === previous.album &&
-          track.cover === previous.cover && track.duration === previous.duration);
-      });
-    content = sameContent ? lastContent!.content :
-      { revision: `${clientId}:${++contentSequence}`, tracks: playbackQueueArgs(() => state).tracks };
-    contents.set(queue, content);
+  let revision = revisions.get(queue);
+  if (!revision) {
+    // 仅歌词变化时复用原版本，避免重传元数据。
+    const last = lastContent;
+    revision = last && queue.length === last.queue.length &&
+      queue.every((track, index) => sameTrack(track, last.queue[index]!))
+      ? last.revision : `${clientId}:${++contentSequence}`;
+    revisions.set(queue, revision);
   }
-  lastContent = { playlist: queue, content };
-  const { revision, tracks } = content;
+  lastContent = { queue, revision };
   // 一旦发出新请求，旧回执就不能证明后端仍在原状态（例如快速开→关）。
   acknowledged = null;
   const requestSequence = ++sequence;
@@ -144,10 +152,15 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
       scope: state.playScope?.key ?? null, selection: state.manualSelection, extras,
     },
   };
-  const send = (full: boolean) => invoke<PlaybackQueuePreview>("sync_playback_queue", {
-    ...args, ...(full ? { tracks } : {}),
+  const compact = queue.length >= COMPACT_QUEUE_SIZE;
+  const changed = confirmedQueue?.revision !== revision;
+  const patch = changed && compact && confirmedQueue ? queuePatch(confirmedQueue, queue) : null;
+  const full = changed && !patch;
+  const send = (snapshot: boolean) => invoke<PlaybackQueuePreview>("sync_playback_queue", {
+    ...args,
+    ...(snapshot ? { tracks: compact ? queue.map(compactTrack) : queue.map(queueTrack) }
+      : patch ? { sync: { ...args.sync, patch } } : {}),
   });
-  const full = acknowledgedRevision !== revision;
   const request = { state, sequence: requestSequence, promise: Promise.resolve() };
   request.promise = send(full)
     .catch((error: unknown) => {
@@ -158,7 +171,7 @@ export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Pro
     })
     .then((preview) => {
       if (!preview || requestSequence !== sequence) return;
-      acknowledgedRevision = revision;
+      confirmedQueue = { revision, queue };
       if (!sameQueueState(get(), state)) return;
       const confirmed = acceptPreview(get, set, preview);
       if (confirmed) acknowledged = { state, preview: confirmed };

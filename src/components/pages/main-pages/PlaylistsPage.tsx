@@ -1,3 +1,4 @@
+import { useTrackActivation } from "./useTrackActivation";
 import {
   ArrowDown,
   ArrowLeft,
@@ -443,6 +444,7 @@ function UserPlaylistDetail({
     [userPlaylist]
   );
   // PERF-02：m3u8 导入可生成很大的歌单，详情列表按可见区虚拟化（行高 46 + 间距 8）
+  const activation = useTrackActivation(playScope);
   const rows = useVirtualRows(tracks.length, PLAYLIST_ROW_HEIGHT, {
     mountKey: tracks.length > 0,
     stateKey: `tracks:playlist:${playlistId}`,
@@ -507,9 +509,7 @@ function UserPlaylistDetail({
             return (
               <div
                 key={track.id}
-                onDoubleClick={() => {
-                  if (globalIndex >= 0) loadTrack(globalIndex, { forcePlay: true, scope: playScope });
-                }}
+                onDoubleClick={(event) => activation.play(event, globalIndex)}
                 onContextMenu={(event) =>
                   showContextMenu(
                     event,
@@ -530,9 +530,8 @@ function UserPlaylistDetail({
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (globalIndex >= 0) loadTrack(globalIndex, { scope: playScope });
-                  }}
+                  data-track-title
+                  onClick={(event) => activation.select(event, globalIndex)}
                   disabled={globalIndex < 0}
                   className="min-w-0 text-left disabled:cursor-not-allowed disabled:opacity-50"
                   aria-label={`选择 ${track.title}`}
@@ -550,8 +549,8 @@ function UserPlaylistDetail({
                 <span className="flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (globalIndex >= 0) loadTrack(globalIndex, { forcePlay: true, scope: playScope });
+                    onClick={(event) => {
+                      if (event.detail <= 1 && globalIndex >= 0) loadTrack(globalIndex, { forcePlay: true, scope: playScope });
                     }}
                     className="flex h-7 w-7 items-center justify-center text-ink3 hover:text-ink"
                     aria-label={`播放 ${track.title}`}

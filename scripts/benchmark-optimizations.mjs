@@ -156,6 +156,11 @@ for (const size of [1000, 10000, 50000]) {
     const currentTrackIndex = (index + 1) % size;
     state = { ...state, currentTrackIndex, recentTrackIds: [playlist[currentTrackIndex].id] };
   }, sync), false);
+  const reversed = playlist.slice().reverse();
+  const reorderedQueue = payload(await measureAsync((index) => {
+    state = { ...state, playlist: index % 2 ? playlist : reversed };
+  }, sync), false);
+  if (!lastArgs.sync.patch) throw new Error("重排未复用已确认队列");
   let cache = new Map();
   const sorted = filterAndSortTracks(playlist, "", "title");
   const lyricsUpdate = measure(() => {}, () => {
@@ -171,7 +176,7 @@ for (const size of [1000, 10000, 50000]) {
     next[index % size] = { ...next[index % size], lyricsLoaded: true, lyrics: { lines: [{ startMs: 1000, text: "歌词 " + index }] } };
     state = { ...state, playlist: next };
   }, sync), false);
-  results.push({ tracks: size, coldTitleQuery, hotDefaultQuery, hotTitleQuery, fullQueue, incrementalQueue, lyricsUpdate, lyricsQueue });
+  results.push({ tracks: size, coldTitleQuery, hotDefaultQuery, hotTitleQuery, fullQueue, incrementalQueue, reorderedQueue, lyricsUpdate, lyricsQueue });
 }
 
 const report = {

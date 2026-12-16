@@ -347,6 +347,7 @@ export function AnalysisPage() {
     spectrumShowPeakHold,
     scopeSplit,
     scopeTrigger,
+    solo,
     standby: false,
     visibleCount,
   });
@@ -359,6 +360,7 @@ export function AnalysisPage() {
   optsRef.current.spectrumShowPeakHold = spectrumShowPeakHold;
   optsRef.current.scopeSplit = scopeSplit;
   optsRef.current.scopeTrigger = scopeTrigger;
+  optsRef.current.solo = solo;
   optsRef.current.visibleCount = visibleCount;
 
   const loudBarCanvas = useRef<HTMLCanvasElement | null>(null);
@@ -412,7 +414,7 @@ export function AnalysisPage() {
     const deliver = (frame: Parameters<typeof applyAnalysisFrame>[1]) => {
       const nowMs = performance.now();
       applyAnalysisFrame(view, frame, nowMs / 1000);
-      if (panels.field && frame.scatter.length >= 2) {
+      if (panels.field && (!optsRef.current.solo || optsRef.current.solo === "field") && frame.scatter.length >= 2) {
         lastScatterSourceRef.current = view.stereo.pts;
         trailRef.current.push({ points: view.stereo.pts, capturedAtMs: nowMs });
         if (trailRef.current.length > PAGE_TRAIL_SLOTS) trailRef.current.shift();
@@ -422,12 +424,21 @@ export function AnalysisPage() {
     if (isTauriRuntime()) {
       if (!isPlaying) return undefined;
       return pollVisualizer("get_analysis_frame", sessionId,
-        deliver, () => ({
-          spectrum: panels.spectrum || panels.spectrogram,
-          loudness: panels.loudness, levels: panels.levels, field: panels.field, scope: panels.scope,
-          fieldPoints: Math.min(PAGE_FIELD_POINTS, fieldQuality.current().maxPoints),
-          intervalMs: fieldQuality.current().dataIntervalMs,
-        }), { onPoll: (sample) => analysisPerformance.poll(sample) });
+        deliver, () => {
+          // 同一轮询动态切换，保留响度积分与已开启的瀑布历史。
+          const focus = optsRef.current.solo;
+          const field = panels.field && (!focus || focus === "field");
+          const quality = fieldQuality.current();
+          return {
+            spectrum: panels.spectrogram || (panels.spectrum && (!focus || focus === "spectrum")),
+            loudness: panels.loudness,
+            levels: panels.levels && (!focus || focus === "levels"),
+            field,
+            scope: panels.scope && (!focus || focus === "scope"),
+            fieldPoints: field ? Math.min(PAGE_FIELD_POINTS, quality.maxPoints) : 0,
+            intervalMs: quality.dataIntervalMs,
+          };
+        }, { onPoll: (sample) => analysisPerformance.poll(sample) });
     }
     const simulator = createAnalysisSimulator();
     return visualizerPoller.start({
@@ -476,10 +487,12 @@ export function AnalysisPage() {
     };
 
     const drawCanvas = (
+      id: AnalysisPanelId,
       canvasRef: React.RefObject<HTMLCanvasElement | null>,
       painter: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
       pixelRatioOverride?: number
     ) => {
+      if (optsRef.current.solo && optsRef.current.solo !== id) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       const startedAt = analysisPerformance.enabled ? performance.now() : 0;
@@ -531,7 +544,7 @@ export function AnalysisPage() {
 
       // 声场余晖：按真实时间窗口（约 250ms）保持分帧离屏缓存
       const trail = trailRef.current;
-      if (!opts.standby && view.stereo.pts.length > 0 && view.stereo.pts !== lastScatterSourceRef.current) {
+      if ((!opts.solo || opts.solo === "field") && !opts.standby && view.stereo.pts.length > 0 && view.stereo.pts !== lastScatterSourceRef.current) {
         lastScatterSourceRef.current = view.stereo.pts;
         trail.push({ points: view.stereo.pts, capturedAtMs: nowMs });
         if (trail.length > PAGE_TRAIL_SLOTS) trail.shift();
@@ -540,10 +553,10 @@ export function AnalysisPage() {
         trail.shift();
       }
 
-      drawCanvas(loudBarCanvas, (ctx, w, h) =>
+      drawCanvas("loudness", loudBarCanvas, (ctx, w, h) =>
         drawLoudnessDeviationBar(ctx, w, h, view, colors)
       );
-      drawCanvas(levelsCanvas, (ctx, w, h) => {
+      drawCanvas("levels", levelsCanvas, (ctx, w, h) => {
         if (opts.levelsMode === "vu") {
           drawVuMeter(ctx, w, h, view, colors);
         } else {
@@ -555,7 +568,7 @@ export function AnalysisPage() {
       });
       const dynRatio = resolveDynamicFieldPixelRatio(window.devicePixelRatio || 1, qualityProfile.maxPixelRatio);
       const pageMaxPoints = Math.min(PAGE_FIELD_POINTS, qualityProfile.maxPoints);
-      drawCanvas(fieldBackgroundCanvas, (ctx, w, h) => {
+      drawCanvas("field", fieldBackgroundCanvas, (ctx, w, h) => {
         const key = `${w}|${h}|${window.devicePixelRatio}|${opts.fieldMode}|${opts.fieldShowCorrelation}|${colors.ink}|${colors.line}`;
         if (backgroundKey !== key || backgroundNode !== fieldBackgroundCanvas.current) {
           drawSoundFieldBackground(ctx, w, h, colors, opts.fieldMode, opts.fieldShowCorrelation);
@@ -563,7 +576,7 @@ export function AnalysisPage() {
           backgroundNode = fieldBackgroundCanvas.current;
         }
       });
-      drawCanvas(fieldCanvas, (ctx, w, h) =>
+      drawCanvas("field", fieldCanvas, (ctx, w, h) =>
         drawSoundField(
           ctx,
           w,
@@ -584,7 +597,7 @@ export function AnalysisPage() {
           }
         )
       , dynRatio);
-      drawCanvas(spectrumCanvas, (ctx, w, h) => {
+      drawCanvas("spectrum", spectrumCanvas, (ctx, w, h) => {
         spectrumGeomRef.current = drawSpectrumChart(
           ctx,
           w,
@@ -596,13 +609,13 @@ export function AnalysisPage() {
           spectrumBgRef
         );
       });
-      drawCanvas(scopeCanvas, (ctx, w, h) =>
+      drawCanvas("scope", scopeCanvas, (ctx, w, h) =>
         drawOscilloscope(ctx, w, h, view, colors, {
           split: opts.scopeSplit,
           trigger: opts.scopeTrigger,
         })
       );
-      drawCanvas(cascadeCanvas, (ctx, w, h) => {
+      drawCanvas("spectrogram", cascadeCanvas, (ctx, w, h) => {
         // 瀑布离屏缓存：仅在走纸推进 / 模式 / 尺寸变化时重绘（~11fps），其余帧 blit
         const dpr = window.devicePixelRatio || 1;
         const key = `${view.historyVersion}|${opts.spectrogramMode}|${w}x${h}|${dpr}`;
@@ -653,8 +666,8 @@ export function AnalysisPage() {
         cacheHits: fieldCache.hits, cacheMisses: fieldCache.misses,
       });
 
-      updateSpectrumCursorMeta(view);
-      if (scopeMeta.current) {
+      if (!opts.solo || opts.solo === "spectrum") updateSpectrumCursorMeta(view);
+      if ((!opts.solo || opts.solo === "scope") && scopeMeta.current) {
         const { seconds } = scopeWindow(view.wave, opts.scopeTrigger);
         const duration = seconds ? (seconds * 1000).toFixed(1) + "MS" : "--";
         const text = duration + (opts.scopeTrigger ? " 锁相" : " 走带");

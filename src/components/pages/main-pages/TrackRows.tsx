@@ -1,3 +1,5 @@
+import { useTrackOrder } from "./useTrackOrder";
+import { useTrackActivation } from "./useTrackActivation";
 import { ListPlus, ListChecks, Heart, Search, Trash2, X } from "lucide-react";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "@/components/ui/dialog";
@@ -37,7 +39,6 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
   const currentTrack = usePlayerStore((s) => s.currentTrack());
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const liked = usePlayerStore((s) => s.liked);
-  const loadTrack = usePlayerStore((s) => s.loadTrack);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
   const userPlaylists = usePlayerStore((s) => s.userPlaylists);
   const addTrackToUserPlaylist = usePlayerStore((s) => s.addTrackToUserPlaylist);
@@ -52,9 +53,11 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
   const deferredQuery = useDeferredValue(query);
   const [sortKey, setSortKey] = useRememberedState<TrackSortKey>(stateKey ? `${stateKey}:sort` : null, "default");
   // 搜索 + 排序后的视图列表。点击播放时经 trackIndexById 映射回曲库下标。
+  const order = useTrackOrder(tracks, sortKey);
+  const sorting = order !== sortKey;
   const displayTracks = useMemo(
-    () => filterAndSortTracks(tracks, deferredQuery, sortKey),
-    [tracks, deferredQuery, sortKey]
+    () => filterAndSortTracks(tracks, deferredQuery, order),
+    [tracks, deferredQuery, order]
   );
   // PLAY6-01：从这个列表点歌，队列就是列表当前显示的内容（含筛选与排序）。
   const playScope = useMemo<PlayScope>(
@@ -68,7 +71,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
   const displayIds = useMemo(() => new Set(displayTracks.map((track) => track.id)), [displayTracks]);
   const selectedTracks = useMemo(() => selectedIds.size ? displayTracks.filter((track) => selectedIds.has(track.id)) : [], [displayTracks, selectedIds]);
   const allSelected = displayTracks.length > 0 && selectedTracks.length === displayTracks.length;
-  const isFiltering = query !== deferredQuery;
+  const isFiltering = sorting || query !== deferredQuery;
   const deleteScope = query.trim() ? `${scopeName} · 搜索「${query.trim()}」的结果` : scopeName;
   useEffect(() => {
     // 删除、取消收藏或切换筛选后，不保留不可见曲目的选择。
@@ -101,6 +104,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
   // UI3-02：虚拟滚动走共享的 `useVirtualRows`（此前这里另有一套手写实现，要与它分别维护）。
   // M-17：滚动容器的挂载条件是「过滤后非空」——搜索无结果会卸载容器、清词后重挂，
   // `mountKey` 跟着这个信号变，hook 才会重新观察新容器的高度。
+  const activation = useTrackActivation(playScope);
   const rows = useVirtualRows(displayTracks.length, TRACK_ROW_HEIGHT, {
     mountKey: displayTracks.length > 0,
     stateKey,
@@ -123,7 +127,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="font-tw text-[10px] tracking-[3px] text-ink3 mb-2 flex justify-between">
-        <span>INDEX — 播放队列</span>
+        <span>INDEX — 播放队列{sorting && <span role="status"> · 排序中…</span>}</span>
         <span>
           {query.trim() || sortKey !== "default"
             ? `${displayTracks.length} / ${tracks.length} RECORDS`
@@ -252,10 +256,7 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
           return (
             <div
               key={track.id}
-              onDoubleClick={() => {
-                // 双击行内任意处即从头强制播放本曲目（含停止态）
-                if (!selectionMode && index >= 0) loadTrack(index, { forcePlay: true, scope: playScope });
-              }}
+              onDoubleClick={(event) => !selectionMode && activation.play(event, index)}
               onContextMenu={(event) =>
                 showContextMenu(event, buildTrackMenuEntries(track, { scope: playScope, selected: selectionMode && selectedIds.has(track.id) ? selectedTracks : undefined }))
               }
@@ -286,10 +287,8 @@ export function TrackRows({ tracks, empty, scopeName = "当前列表", stateKey 
               </div>}
               <button
                 type="button"
-                onClick={() => {
-                  if (selectionMode) toggleSelection(track.id);
-                  else if (index >= 0) loadTrack(index, { scope: playScope });
-                }}
+                data-track-title
+                onClick={(event) => selectionMode ? toggleSelection(track.id) : activation.select(event, index)}
                 disabled={!selectionMode && index < 0}
                 className="min-w-0 text-left disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label={`${selectionMode ? "切换选择" : "播放"} ${track.title}`}

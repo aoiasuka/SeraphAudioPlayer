@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { lyricDocument } from "@/lib/lyrics/document";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as plan from "@/store/player/plan";
@@ -53,6 +53,7 @@ describe("TrackRows", () => {
   beforeEach(() => {
     useContextMenuStore.getState().closeDeleteTrack();
     usePlayerStore.setState({
+      ...usePlayerStore.getInitialState(),
       playlist: TRACKS,
       currentTrackIndex: 0,
       liked: {},
@@ -107,6 +108,36 @@ describe("TrackRows", () => {
 
     expect(screen.getByText("夜曲")).toBeInTheDocument();
     expect(screen.getByText("3 RECORDS")).toBeInTheDocument();
+  });
+
+  it("大列表切换排序和导入后，迟到的旧线程结果不覆盖当前视图", () => {
+    const workers: FakeWorker[] = [];
+    class FakeWorker {
+      onmessage?: (e: { data: Uint32Array }) => void;
+      postMessage = vi.fn();
+      terminate = vi.fn();
+      constructor() { workers.push(this); }
+    }
+    const originalWorker = globalThis.Worker;
+    vi.stubGlobal("Worker", FakeWorker);
+    try {
+      const tracks = Array.from({ length: 5000 }, (_, i) => makeTrack(String(i), "Song " + i, String(i), 180));
+      const { rerender } = render(<TrackRows tracks={tracks} empty="空" />);
+      const sort = screen.getByLabelText("排序方式");
+      fireEvent.change(sort, { target: { value: "title" } });
+      fireEvent.change(sort, { target: { value: "artist" } });
+      const newer = [...tracks, makeTrack("new", "New", "0", 180)];
+      rerender(<TrackRows tracks={newer} empty="空" />);
+      expect(workers[0]!.terminate).toHaveBeenCalled();
+      expect(workers[1]!.terminate).toHaveBeenCalled();
+      expect(workers[2]!.postMessage).toHaveBeenCalledWith(newer.map(t => t.artist));
+      act(() => workers[2]!.onmessage!({ data: Uint32Array.from(newer, (_, i) => newer.length - 1 - i) }));
+      act(() => workers[1]!.onmessage!({ data: Uint32Array.from(tracks, (_, i) => i) }));
+      expect(screen.getByText("New")).toBeInTheDocument();
+      expect(screen.queryByRole("status")).toBeNull();
+    } finally {
+      vi.stubGlobal("Worker", originalWorker);
+    }
   });
 
   it("按时长排序改变行顺序", async () => {
@@ -172,6 +203,42 @@ describe("TrackRows", () => {
     await user.click(screen.getByLabelText("删除曲库记录 夜曲"));
 
     expect(useContextMenuStore.getState().deleteRequest?.trackIds).toEqual(["t1"]);
+  });
+
+  it.each(["收藏", "把 夜曲 加入歌单", "删除曲库记录 夜曲"])("双击%s不选曲", async (name) => {
+    const loadTrack = vi.fn();
+    usePlayerStore.setState({ loadTrack, isPlaying: true, currentTime: 30 });
+    const user = userEvent.setup();
+    render(<TrackRows tracks={TRACKS} empty="空" />);
+    await user.dblClick(screen.getAllByLabelText(name)[0]!.querySelector("svg")!);
+    expect(loadTrack).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().currentTime).toBe(30);
+  });
+
+  it("播放时双击标题只选曲一次，使用排序后的检索结果", async () => {
+    const loadTrack = vi.fn();
+    usePlayerStore.setState({ loadTrack, isPlaying: true });
+    const user = userEvent.setup();
+    render(<TrackRows tracks={TRACKS} empty="空" />);
+    await user.type(screen.getByLabelText("检索曲目"), "e");
+    await user.selectOptions(screen.getByLabelText("排序方式"), "duration");
+    await user.dblClick(screen.getByText("First Love"));
+    expect(loadTrack).toHaveBeenCalledTimes(1);
+    expect(loadTrack).toHaveBeenCalledWith(1, { scope: expect.objectContaining({ trackIds: ["t3", "t2"] }) });
+  });
+
+  it("暂停时单击只选中，双击不重复选曲并起播一次", async () => {
+    const togglePlayback = vi.fn();
+    const loadTrack = vi.fn((index, options) => usePlayerStore.setState({ currentTrackIndex: index, playScope: options.scope }));
+    usePlayerStore.setState({ loadTrack, togglePlayback });
+    const user = userEvent.setup();
+    render(<TrackRows tracks={TRACKS} empty="空" />);
+    await user.click(screen.getByText("夜曲"));
+    expect(togglePlayback).not.toHaveBeenCalled();
+    loadTrack.mockClear();
+    await user.dblClick(screen.getByText("First Love"));
+    expect(loadTrack).toHaveBeenCalledTimes(1);
+    expect(togglePlayback).toHaveBeenCalledTimes(1);
   });
 
   it("双击曲目行强制起播（v0.4.4）", () => {

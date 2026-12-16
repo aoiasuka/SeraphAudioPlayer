@@ -1,10 +1,11 @@
 import { Volume2, Volume1, VolumeX } from "lucide-react";
 import { usePlayerStore } from "@/store/player";
 import { Slider } from "@/components/ui/slider";
+import { useVolumeSlider } from "@/hooks/useVolumeSlider";
 
 export function VolumeControl() {
-  const volume = usePlayerStore((s) => s.volume);
-  const setVolume = usePlayerStore((s) => s.setVolume);
+  const slider = useVolumeSlider();
+  const volume = slider.value;
   const toggleMute = usePlayerStore((s) => s.toggleMute);
 
   let VolumeIcon = Volume2;
@@ -27,11 +28,7 @@ export function VolumeControl() {
       >
         <VolumeIcon className={`w-3.5 h-3.5 ${iconClass}`} />
       </button>
-      <Slider
-        className="w-14"
-        value={volume}
-        onChange={(e) => setVolume(parseFloat(e.currentTarget.value))}
-      />
+      <Slider className="w-14" {...slider} />
     </div>
   );
 }

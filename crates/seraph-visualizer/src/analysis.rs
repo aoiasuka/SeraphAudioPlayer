@@ -263,6 +263,11 @@ impl AnalysisEngine {
         self.rms = [0.0; 2];
         self.correlation = 0.0;
         self.scatter.clear();
+        self.reset_waveform();
+    }
+
+    /// 示波器重新开启时，不能把隐藏前的波形与新样本拼接。
+    pub fn reset_waveform(&mut self) {
         self.wave_ring.fill(0.0);
         self.wave_head = 0;
         self.wave_len = 0;
