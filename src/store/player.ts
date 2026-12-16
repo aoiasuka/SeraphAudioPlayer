@@ -13,6 +13,7 @@ import {
 import { rebasePersonalData } from "./player/personalJournal";
 import { createPlayerPersistStorage, hydrationGate } from "./player/persistStorage";
 import { createStreamingActions } from "./player/streamingActions";
+import { readSession, sessionToSave } from "./player/session";
 import type {
   BilibiliMultiPageMode,
   PlayerStore,
@@ -42,7 +43,8 @@ export type {
 
 // v2: 新增 persistedCurrentTrackId，用曲目 id（而非索引）恢复上次播放位置
 // v3: 新增 rememberPlayback（记忆播放开关，默认开）
-const PERSIST_VERSION = 3;
+// v4: 新增按 ID 保存的后端播放计划。
+const PERSIST_VERSION = 4;
 const validDrivers = new Set<DriverKind>(["wasapi", "direct", "asio"]);
 const validViews = new Set<LibraryView>([
   "local",
@@ -110,7 +112,8 @@ export function migratePersistedPlayerState(persistedState: unknown) {
   const replayGainMode: ReplayGainMode =
     state.replayGainMode === "track" || state.replayGainMode === "album" ? state.replayGainMode : "off";
   return {
-    currentTrackIndex: Math.max(0, Math.trunc(finiteNumber(state.currentTrackIndex, 0))),
+    currentTrackIndex: state.rememberPlayback === false ? 0 : Math.max(0, Math.trunc(finiteNumber(state.currentTrackIndex, 0))),
+    persistedSession: state.rememberPlayback === false ? null : readSession(state.persistedSession),
     persistedCurrentTrackId:
       state.rememberPlayback !== false && typeof state.persistedCurrentTrackId === "string" && state.persistedCurrentTrackId
         ? state.persistedCurrentTrackId
@@ -185,6 +188,7 @@ export const usePlayerStore = create<PlayerStore>()(
 
       return {
         playlist: [],
+        persistedSession: null,
         restorePending: true,
         waitForOutput: null,
         lyricsCache: new Map(),
@@ -323,12 +327,14 @@ export const usePlayerStore = create<PlayerStore>()(
         }
         return {
           ...current, ...restored,
+          persistedSession: current.restorePending && restored.rememberPlayback ? restored.persistedSession : null,
           preferredDeviceId: restored.currentDeviceId,
           currentDeviceId: current.currentDeviceId,
         };
       },
       partialize: (state) => ({
-        currentTrackIndex: state.currentTrackIndex,
+        currentTrackIndex: state.rememberPlayback ? state.currentTrackIndex : 0,
+        persistedSession: sessionToSave(state),
         // 首次加载期间可能已导入部分曲目，仍以待恢复的存档为准。
         // v3：记忆播放关闭时不写入曲目/位置，磁盘上不留播放痕迹。
         persistedCurrentTrackId: state.rememberPlayback

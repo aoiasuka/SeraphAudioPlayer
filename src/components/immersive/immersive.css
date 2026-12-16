@@ -177,6 +177,11 @@
 .immersive-volume::-webkit-slider-thumb { width: 10px !important; height: 10px !important; border-radius: 50% !important; }
 
 .immersive-queue-dialog { max-width: 620px; width: 100%; display: flex; flex-direction: column; }
+.temporary-list { max-height: 144px; max-height: clamp(72px, round(down, 20vh, 36px), 216px); }
+.temporary-row button:enabled:hover, .temporary-row[data-dragging] { color: var(--stamp); }
+.temporary-row button:focus-visible { outline: 1px solid var(--stamp); outline-offset: -1px; }
+.temporary-row[data-drop="before"] { box-shadow: inset 0 2px var(--stamp); }
+.temporary-row[data-drop="after"] { box-shadow: inset 0 -2px var(--stamp); }
 .immersive-queue-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 18px; }
 .immersive-queue-heading h2 { font-family: var(--serif); font-size: 22px; }
 .immersive-queue-heading h2 span { font: 10px var(--tw); color: var(--ink2); margin-left: 16px; }

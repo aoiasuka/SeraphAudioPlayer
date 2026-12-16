@@ -11,7 +11,7 @@ import { useHydratePlayerStore } from "@/hooks/useHydratePlayerStore";
 import { applyPendingConfigImport, parseConfigImport, stashPendingImport } from "@/lib/configTransfer";
 import { bumpPlayEpoch } from "@/store/player/playEpoch";
 import { buildTrackGroupMenuEntries, buildTrackMenuEntries } from "@/lib/trackMenu";
-import { syncPlaybackQueue } from "./queueSync";
+import { resetPlaybackQueueSync, syncPlaybackQueue } from "./queueSync";
 import { runWhenIdle } from "@/lib/startup";
 import type { DeleteTracksResult, Track } from "@/types/track";
 
@@ -72,6 +72,75 @@ afterEach(() => {
   cleanup();
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+describe("记忆播放会话", () => {
+  const key = "seraph-player-state";
+  const scope = { key: "playlist:p", label: "我的歌单", trackIds: ["a", "b", "c"] };
+  const cursor = { anchorId: "b", nextId: "a", history: ["c", "b"], historyCursor: 1, recentTrackIds: ["b", "c"] };
+  const session = {
+    scope, cursor, shuffleMode: true, activeTemporaryId: "x",
+    temporary: [{ entryId: 3, trackId: "x" }, { entryId: 2, trackId: "y" }],
+  };
+  const get = usePlayerStore.getState;
+  const set = usePlayerStore.setState;
+  const read = () => JSON.parse(localStorage.getItem(key)!).state;
+
+  it("重启时保留原范围与临时游标，重新匹配曲库后仅恢复一次，关闭时清除存档", async () => {
+    resetPlaybackQueueSync();
+    const playlist = ["c", "a", "x", "y", "b"].map((id) => track(id));
+    const plan = {
+      version: 1, currentTrackId: "x", nextTrackId: "x", shuffleMode: true, cursor,
+      activeTemporaryId: "x", temporary: session.temporary.map(({ entryId, trackId }) => ({ entryId, track: track(trackId) })),
+    };
+    await usePlayerStore.persist.rehydrate();
+    set({ playlist, playScope: scope, playbackQueuePreview: plan, shuffleMode: true,
+      currentTrackIndex: 2, currentTime: 87, isPlaying: true, restorePending: false });
+    vi.advanceTimersByTime(301);
+    expect(read().persistedSession).toEqual(session);
+    hydrationGate.ready = false;
+    set(playerInitial, true);
+    await usePlayerStore.persist.rehydrate();
+    await syncPlaybackQueue(get, set);
+    vi.advanceTimersByTime(301);
+    expect(read().persistedSession).toEqual(session);
+    invokeMock.mockResolvedValueOnce(playlist);
+    await get().loadBackendLibrary();
+    expect(get().currentTrack()?.id).toBe("x");
+    expect(get()).toMatchObject({ isPlaying: false, currentTime: 85, playScope: scope });
+    invokeMock.mockResolvedValueOnce(plan);
+    await syncPlaybackQueue(get, set);
+    expect(invokeMock).toHaveBeenLastCalledWith("sync_playback_queue", expect.objectContaining({
+      tracks: scope.trackIds.map((id) => expect.objectContaining({ id })),
+      sync: expect.objectContaining({
+        resume: { trackId: "x", seconds: 85 },
+        restore: { cursor, shuffleMode: true, activeTemporaryId: "x", temporary: session.temporary },
+        extras: ["x", "y"].map((id) => expect.objectContaining({ id, path: track(id).path })),
+      }),
+    }));
+    expect(get().persistedSession).toBeNull();
+    set({ loopMode: true });
+    await syncPlaybackQueue(get, set);
+    expect(invokeMock.mock.lastCall?.[1]?.sync).not.toHaveProperty("restore");
+    get().setRememberPlayback(false);
+    expect(read()).toMatchObject({ persistedSession: null, persistedCurrentTime: 0, persistedCurrentTrackId: null, currentTrackIndex: 0 });
+    expect(get().playbackQueuePreview).toEqual(plan);
+  });
+
+  it("丢弃失效条目和重复 ID，当前临时曲目缺失时回到原游标且不挪用进度", async () => {
+    const saved = migratePersistedPlayerState({
+      persistedCurrentTrackId: "x", persistedCurrentTime: 85,
+      persistedSession: { ...session, temporary: [...session.temporary, null, { entryId: 2, trackId: "a" }] },
+    });
+    set(saved);
+    invokeMock.mockResolvedValueOnce(["a", "y", "b"].map((id) => track(id)));
+    await get().loadBackendLibrary();
+    expect(get().currentTrack()?.id).toBe("b");
+    expect(get().currentTime).toBe(0);
+    expect(get().persistedSession).toMatchObject({
+      scope: { trackIds: ["a", "b"] }, activeTemporaryId: null, temporary: [{ entryId: 2, trackId: "y" }],
+    });
+  });
 });
 
 describe("BUG-01：任务栏设置必须独立持久化", () => {

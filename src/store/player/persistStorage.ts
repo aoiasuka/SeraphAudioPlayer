@@ -152,10 +152,11 @@ export function createPlayerPersistStorage(): PersistStorage<PersistedPlayerStat
         return;
       }
 
+      const forgetting = value.state.rememberPlayback === false && lastValue?.state?.rememberPlayback !== false;
       lastValue = value;
       // Zustand 状态按不可变值更新，防抖期间仅保留最后一份，flush 时再编码。
       pendingWrite = { name, value };
-      if (typeof window === "undefined") {
+      if (forgetting || typeof window === "undefined") {
         flushPendingWrite();
         return;
       }

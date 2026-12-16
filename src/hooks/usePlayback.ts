@@ -172,6 +172,7 @@ export function usePlayback() {
         // 暂停时切歌只收到 TrackChanged。真正起播（含媒体键、无缝衔接）才写历史。
         const playing = event.type === "playback_started" ? {
           isPlaying: true, systemResume: null, restorePending: false,
+          ...(state.restorePending ? { persistedSession: null } : {}),
           recentTrackIds: trackId ? withRecentTrack(state.recentTrackIds, trackId) : state.recentTrackIds,
         } : {};
         if (!trackId) return playing;
@@ -184,6 +185,7 @@ export function usePlayback() {
           ...playing,
           systemResume: null,
           currentTrackIndex: index,
+          ...(state.restorePending ? { persistedSession: null } : {}),
           outputFormat: null,
           outputStats: null,
           outputLatency: 0,

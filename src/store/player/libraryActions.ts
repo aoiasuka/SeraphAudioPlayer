@@ -3,6 +3,7 @@ import { emptyLyricDocument } from "@/lib/lyrics/document";
 import type { DeleteTracksResult, Track } from "@/types/track";
 import { trackIndexById } from "@/lib/trackIndex";
 import { resetNextIndexCache } from "./playbackActions";
+import { matchSession } from "./session";
 import { bumpPlayEpoch, preparingTrackId } from "./playEpoch";
 import { normalizePath, streamingSourceInput, trackMergeKey } from "./trackIdentity";
 import type { PlaybackQueuePreview, PlayerStore, PlayerStoreGet, PlayerStoreSet } from "./types";
@@ -606,7 +607,7 @@ export function createLibraryActions(
       if (!Array.isArray(cached)) return;
       if (cached.length === 0) {
         if (get().restorePending) {
-          set({ restorePending: false, persistedCurrentTrackId: null, persistedCurrentTime: 0 });
+          set({ restorePending: false, persistedSession: null, persistedCurrentTrackId: null, persistedCurrentTime: 0 });
         }
         return;
       }
@@ -615,13 +616,15 @@ export function createLibraryActions(
         const restoring = state.restorePending && state.rememberPlayback && !state.isPlaying;
         // 列表被清空后重读也需要按原 ID 重定位，但只在首次恢复时使用旧进度。
         const currentId = state.playlist[state.currentTrackIndex]?.id;
-        const prevId = restoring && state.persistedCurrentTrackId
-          ? state.persistedCurrentTrackId : currentId ?? state.persistedCurrentTrackId;
         const merged = dedupeTracksWithLiked(
           mergeTracksByPathWithStats(state.playlist, cached).playlist,
           state.liked,
           state.likedAt
         );
+        const session = restoring ? matchSession(state.persistedSession, merged.playlist, state.persistedCurrentTrackId) : null;
+        const prevId = restoring && state.persistedCurrentTrackId
+          ? session?.activeTemporaryId ?? session?.cursor.anchorId ?? state.persistedCurrentTrackId
+          : currentId ?? state.persistedCurrentTrackId;
         // M-8：合并/去重会改变顺序与长度，按曲目 id 重定位当前曲目，
         // 否则 currentTrackIndex 可能指向别的歌，甚至越界返回 null。
         const remapped = prevId
@@ -648,6 +651,7 @@ export function createLibraryActions(
         return {
           ...merged,
           restorePending: false,
+          ...(state.restorePending ? { persistedSession: session, playScope: session?.scope ?? null } : {}),
           currentTrackIndex: remapped >= 0 ? remapped : 0,
           persistedCurrentTrackId:
             (remapped >= 0 ? prevId : merged.playlist[0]?.id) ?? null,

@@ -402,6 +402,7 @@ export function createOutputActions(
     if (!enabled) {
       set({
         rememberPlayback: false,
+        persistedSession: null,
         persistedCurrentTrackId: null,
         persistedCurrentTime: 0,
         systemResume: null,

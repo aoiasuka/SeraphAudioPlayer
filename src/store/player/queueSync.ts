@@ -20,7 +20,8 @@ let scopeMemo: { playlist: Track[]; scope: PlayScope; tracks: Track[]; ids: Set<
  * 后端已确认的临时曲目例外，它不改变原播放范围。同一组 (playlist, scope) 返回同一个数组引用。
  */
 export function playbackQueueTracks(
-  state: Pick<PlayerStore, "playlist" | "playScope" | "currentTrackIndex" | "playbackQueuePreview">
+  state: Pick<PlayerStore, "playlist" | "playScope" | "currentTrackIndex" | "playbackQueuePreview"> &
+    Partial<Pick<PlayerStore, "persistedSession">>
 ): Track[] {
   const { playlist, playScope } = state;
   if (!playScope) return playlist;
@@ -37,7 +38,7 @@ export function playbackQueueTracks(
   }
   const currentId = playlist[state.currentTrackIndex]?.id;
   const preview = state.playbackQueuePreview;
-  const temporary = currentId && (preview?.activeTemporaryId === currentId ||
+  const temporary = currentId && (state.persistedSession?.activeTemporaryId === currentId || preview?.activeTemporaryId === currentId ||
     preview?.temporary?.some((entry) => entry.track.id === currentId));
   if (scopeMemo.tracks.length === 0 || (currentId !== undefined && !temporary && !scopeMemo.ids.has(currentId))) {
     return playlist;
@@ -54,6 +55,7 @@ function queueIndex(state: PlayerStore, queue: Track[]) {
 
 function sameQueueState(a: PlayerStore, b: PlayerStore) {
   return a.playlist === b.playlist && a.playScope === b.playScope &&
+    a.persistedSession === b.persistedSession &&
     a.currentTrackIndex === b.currentTrackIndex && a.manualSelection === b.manualSelection &&
     a.recentTrackIds === b.recentTrackIds && a.shuffleMode === b.shuffleMode &&
     a.loopMode === b.loopMode && a.systemResume === b.systemResume;
@@ -141,8 +143,13 @@ function submitPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Promise<
   acknowledged = null;
   const requestSequence = ++sequence;
   const plan = state.playbackQueuePreview;
+  const saved = !state.restorePending && state.rememberPlayback ? state.persistedSession : null;
   const extraIds = new Set(plan?.temporary?.map((entry) => entry.track.id));
   if (plan?.activeTemporaryId) extraIds.add(plan.activeTemporaryId);
+  if (saved) {
+    for (const entry of saved.temporary) extraIds.add(entry.trackId);
+    if (saved.activeTemporaryId) extraIds.add(saved.activeTemporaryId);
+  }
   const extras = [...extraIds].flatMap((id) => {
     const track = trackById(state.playlist, id);
     return track ? [queueTrack(track)] : [];
@@ -156,6 +163,10 @@ function submitPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Promise<
     sync: {
       clientId, revision, sequence: requestSequence, resume: state.systemResume,
       scope: state.playScope?.key ?? null, selection: state.manualSelection, extras,
+      ...(saved ? { restore: {
+        cursor: saved.cursor, temporary: saved.temporary,
+        activeTemporaryId: saved.activeTemporaryId, shuffleMode: saved.shuffleMode,
+      } } : {}),
     },
   };
   const compact = queue.length >= COMPACT_QUEUE_SIZE;
@@ -180,7 +191,10 @@ function submitPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Promise<
       confirmedQueue = { revision, queue };
       if (!sameQueueState(get(), state)) return;
       const confirmed = acceptPreview(get, set, preview);
-      if (confirmed) acknowledged = { state, preview: confirmed };
+      if (confirmed) {
+        if (saved && get().persistedSession === saved) set({ persistedSession: null });
+        acknowledged = { state: saved ? { ...state, persistedSession: null } : state, preview: confirmed };
+      }
     })
     .finally(() => { pending.delete(request); });
   pending.add(request);

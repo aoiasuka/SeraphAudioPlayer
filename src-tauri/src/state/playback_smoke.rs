@@ -141,9 +141,34 @@ fn shared_stream_commits_once_and_timer_can_cancel_next_head() {
 fn silent_transitions_through_decoder_buttons_and_smtc() {
     let file = Silence::new();
     for source in ["natural", "button", "smtc"] {
+        let restore = {
+            let previous = AppState::new();
+            previous.audio.set_driver("direct".into()).unwrap();
+            previous.sync_playback_queue(file.tracks("ABC"), 0, vec![], false, false);
+            previous.play_current_track().unwrap();
+            let saved = tests::edited_session(|edit| previous.edit_queue(edit), file.tracks("XYX"));
+            previous.stop_playback().unwrap();
+            saved
+        };
         let state = AppState::new();
         state.audio.set_driver("direct".into()).unwrap();
-        state.sync_playback_queue(file.tracks("ABC"), 0, vec![], false, false);
+        state
+            .update_playback_queue(
+                Some(file.tracks("ABC")),
+                0,
+                vec![],
+                false,
+                false,
+                Some(QueueSyncToken {
+                    selection: Some(0),
+                    extras: file.tracks("XY"),
+                    restore: Some(restore),
+                    ..tests::sync_token("v1", 1)
+                }),
+            )
+            .unwrap();
+        assert_eq!(state.current_queue_track().unwrap().id, "A");
+        assert_ne!(*state.player_state.read(), PlayerState::Playing);
         let events = state.event_bus.subscribe();
         let finish = || loop {
             match events.recv_timeout(Duration::from_secs(5)).unwrap() {
@@ -158,13 +183,7 @@ fn silent_transitions_through_decoder_buttons_and_smtc() {
             }
         };
         state.play_current_track().unwrap();
-        state.edit_queue(QueueEdit::Append {
-            tracks: file.tracks("XY"),
-        });
-        state.edit_queue(QueueEdit::Prepend {
-            tracks: file.tracks("Z"),
-        });
-        for id in ["Z", "X", "Y", "B", "C"] {
+        for id in ["X", "Y", "B", "C"] {
             assert_eq!(state.preview().next_track_id.as_deref(), Some(id));
             match source {
                 "natural" => finish(),
@@ -174,7 +193,7 @@ fn silent_transitions_through_decoder_buttons_and_smtc() {
             }
             assert_eq!(state.current_queue_track().unwrap().id, id);
         }
-        eprintln!("{source}: A → Z → X → Y → B → C");
+        eprintln!("{source}: A → X → Y → B → C");
         state.stop_playback().unwrap();
     }
 

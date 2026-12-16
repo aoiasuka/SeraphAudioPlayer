@@ -155,6 +155,7 @@ export interface BilibiliLoginQrState {
 export type ReplayGainMode = "off" | "track" | "album";
 
 export interface PersistedPlayerState {
+  persistedSession: PlaybackSession | null;
   currentTrackIndex: number;
   persistedCurrentTrackId: string | null;
   persistedCurrentTime: number;
@@ -207,7 +208,7 @@ export interface PersistedPlayerState {
 
 /**
  * 播放范围（PLAY6-01）：从哪个列表开始播放，就以那个列表（按当时的显示顺序）作为队列。
- * `null` 表示整个曲库。不持久化，重启后回到整个曲库。
+ * `null` 表示整个曲库。开启记忆播放时保留范围内的曲目顺序。
  */
 export interface PlayScope {
   /** 来源标识，如 `playlist:<id>`、`tracks:local`；歌单调整顺序时据此跟随。 */
@@ -219,7 +220,22 @@ export interface PlayScope {
 
 export type QueueTrack = Pick<Track, "id" | "path" | "title" | "artist" | "album" | "cover" | "duration">;
 
+export interface PlaybackSession {
+  scope: PlayScope | null;
+  cursor: {
+    anchorId: string;
+    nextId: string | null;
+    history: string[];
+    historyCursor: number;
+    recentTrackIds: string[];
+  };
+  shuffleMode: boolean;
+  temporary: { entryId: number; trackId: string }[];
+  activeTemporaryId: string | null;
+}
+
 export interface PlaybackQueuePreview {
+  cursor?: PlaybackSession["cursor"] | null;
   version?: number;
   temporary?: { entryId: number; track: QueueTrack }[];
   activeTemporaryId?: string | null;
@@ -231,6 +247,8 @@ export interface PlaybackQueuePreview {
 }
 
 export interface PlayerStore {
+  /** 首次完整曲库与 Rust 队列确认之前保留的启动快照。 */
+  persistedSession: PlaybackSession | null;
   playlist: Track[];
   /** 首次完整曲库返回前，导入产生的临时首项不能覆盖续播存档。 */
   restorePending: boolean;
@@ -238,7 +256,7 @@ export interface PlayerStore {
   waitForOutput: (() => Promise<void>) | null;
   /** 按不可变摘要引用缓存按需加载的详情，元数据替换后自动失效。 */
   lyricsCache: ReadonlyMap<Track, Track>;
-  /** 后端保留的下一首，仅用于运行时预览，不持久化。 */
+  /** 后端确认的播放计划。会话存档只提取游标和曲目 ID。 */
   playbackQueuePreview: PlaybackQueuePreview | null;
   manualSelection: number;
   /** 当前播放范围；null = 整个曲库。下一首、随机、媒体键、自动续播都只在范围内选曲。 */

@@ -199,7 +199,7 @@ export function createPlaybackActions(
       return;
     }
 
-    if (get().restorePending) set({ restorePending: false, persistedCurrentTime: 0 });
+    if (get().restorePending) set({ restorePending: false, persistedCurrentTime: 0, persistedSession: null });
     playSelected(track, bumpPlayEpoch(track.cacheMissing ? track.id : undefined), undefined, true);
   },
 
@@ -257,6 +257,7 @@ export function createPlaybackActions(
       resetNextIndexCache();
       set({
         manualSelection: get().manualSelection + 1,
+        persistedSession: null,
         playScope, currentTrackIndex, currentTime: 0,
         persistedCurrentTime: 0, systemResume: null,
         restorePending: false,
@@ -287,7 +288,8 @@ export function createPlaybackActions(
     seekGuard.until = Date.now() + 400;
     seekGuard.target = seconds;
     sendCommand("seek", { seconds });
-    set({ currentTime: seconds, persistedCurrentTime: 0, systemResume: null, restorePending: false });
+    set({ currentTime: seconds, persistedCurrentTime: 0, systemResume: null, restorePending: false,
+      ...(get().restorePending ? { persistedSession: null } : {}) });
   },
 
   tick: () => tickBrowserPlayback(set, get),

@@ -93,6 +93,7 @@ struct PlaybackQueue {
     index_by_id: HashMap<String, usize>,
     sync_token: Option<QueueSyncToken>,
     consumed_resume_client: Option<String>,
+    restored_client: Option<String>,
     current_index: usize,
     recent_track_ids: Vec<String>,
     shuffle_mode: bool,
@@ -119,6 +120,8 @@ pub struct QueueSyncToken {
     pub sequence: u64,
     #[serde(default)]
     resume: Option<QueueResume>,
+    #[serde(default)]
+    restore: Option<QueueRestore>,
 }
 
 /// 下标指向已确认的旧队列，新增或修改的曲目紧接在旧队列之后。
@@ -143,7 +146,35 @@ pub enum QueueEdit {
     Prepend { tracks: Vec<PlaybackQueueTrack> },
     Append { tracks: Vec<PlaybackQueueTrack> },
     Remove { id: u64 },
+    Move { id: u64, before: Option<u64> },
     Clear,
+}
+
+// 只保存曲目身份。重启后必须从新队列或曲库的 extras 中取回元数据与路径。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueCursor {
+    anchor_id: String,
+    next_id: Option<String>,
+    history: Vec<String>,
+    history_cursor: usize,
+    recent_track_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedEntry {
+    entry_id: u64,
+    track_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueRestore {
+    cursor: QueueCursor,
+    shuffle_mode: bool,
+    temporary: Vec<SavedEntry>,
+    active_temporary_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -157,6 +188,7 @@ struct QueueResume {
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackQueuePreview {
     version: u64,
+    cursor: Option<QueueCursor>,
     temporary: Vec<TemporaryEntry>,
     active_temporary_id: Option<String>,
     sleep: Option<SleepView>,
@@ -685,6 +717,21 @@ impl PlaybackQueue {
                 }
             }
             QueueEdit::Remove { id } => self.pending.retain(|e| e.entry_id != id),
+            QueueEdit::Move { id, before } => {
+                // 拖动期间可能已自动切歌。源或目标被消费时不移动其他条目。
+                let position = |id| self.pending.iter().position(|e| e.entry_id == id);
+                let Some(from) = position(id) else { return };
+                let to = match before {
+                    Some(target) => match position(target) {
+                        Some(i) => i,
+                        None => return,
+                    },
+                    None => self.pending.len(),
+                };
+                if let Some(entry) = self.pending.remove(from) {
+                    self.pending.insert(to - usize::from(from < to), entry);
+                }
+            }
             QueueEdit::Clear => self.pending.clear(),
         }
     }
@@ -778,7 +825,14 @@ impl PlaybackQueue {
             self.cancel_end();
         }
         // 元数据与播放事件的回传不能反向选曲，也不能把临时条目的下标写进原队列。
-        let follow = !explicit && sync.selection.is_some() && self.sync_token.is_some();
+        // 首次同步可能只有空曲库。恢复与正常队列更新在同一把锁下完成，
+        // 即使多个请求都带着启动快照，也不能重新插入已播放的条目。
+        let restore = sync
+            .restore
+            .take()
+            .filter(|_| self.restored_client.as_ref() != Some(&sync.client_id));
+        let follow =
+            !explicit && restore.is_none() && sync.selection.is_some() && self.sync_token.is_some();
         let anchor = self.tracks.get(self.current_index).map(|t| t.id.as_str());
         let current_track_index = if follow {
             tracks.as_ref().map_or(self.current_index, |items| {
@@ -816,6 +870,10 @@ impl PlaybackQueue {
                 false,
             );
         }
+        if let Some(saved) = restore {
+            self.restore_session(saved, &extras);
+            self.restored_client = Some(sync.client_id.clone());
+        }
         for track in self
             .active
             .iter_mut()
@@ -832,6 +890,58 @@ impl PlaybackQueue {
         }
         self.sync_token = Some(sync);
         Ok(self.preview())
+    }
+
+    fn restore_session(
+        &mut self,
+        saved: QueueRestore,
+        extras: &HashMap<String, PlaybackQueueTrack>,
+    ) {
+        let cursor = saved.cursor;
+        let Some(&anchor) = self.index_by_id.get(&cursor.anchor_id) else {
+            return;
+        };
+        self.current_index = anchor;
+        let lookup = |id: &str| {
+            self.index_by_id
+                .get(id)
+                .map(|&i| &self.tracks[i])
+                .or_else(|| extras.get(id))
+                .cloned()
+        };
+        self.active = saved.active_temporary_id.as_deref().and_then(lookup);
+        let mut seen = HashSet::new();
+        self.pending.clear();
+        for entry in saved.temporary {
+            let entry_id = entry.entry_id;
+            if entry_id == 0 || entry_id > 9_007_199_254_740_991 || !seen.insert(entry_id) {
+                continue;
+            }
+            if let Some(track) = lookup(&entry.track_id) {
+                self.entry_sequence = self.entry_sequence.max(entry_id);
+                self.pending.push_back(TemporaryEntry { entry_id, track });
+            }
+        }
+        self.recent_track_ids = with_recent_track(&cursor.recent_track_ids, &cursor.anchor_id);
+        if cursor.history.len() <= 256
+            && cursor.history.get(cursor.history_cursor) == Some(&cursor.anchor_id)
+        {
+            self.history = cursor.history;
+            self.history_cursor = cursor.history_cursor;
+            self.retain_history();
+        } else {
+            self.history = vec![cursor.anchor_id];
+            self.history_cursor = 0;
+        }
+        // 顺序播放按本次有效队列计算，随机播放优先沿用已确认的预选。
+        self.next_index = if self.shuffle_mode && saved.shuffle_mode {
+            cursor
+                .next_id
+                .and_then(|id| self.index_by_id.get(&id).copied())
+                .filter(|&i| i != anchor)
+        } else {
+            None
+        };
     }
 
     fn sync(
@@ -984,6 +1094,16 @@ impl PlaybackQueue {
         self.preview_sequence += 1;
         PlaybackQueuePreview {
             version: self.preview_sequence,
+            cursor: self
+                .tracks
+                .get(self.current_index)
+                .map(|track| QueueCursor {
+                    anchor_id: track.id.clone(),
+                    next_id: next_index.map(|index| self.tracks[index].id.clone()),
+                    history: self.history.clone(),
+                    history_cursor: self.history_cursor,
+                    recent_track_ids: self.recent_track_ids.clone(),
+                }),
             temporary: self.pending.iter().cloned().collect(),
             active_temporary_id: self.active.as_ref().map(|t| t.id.clone()),
             sleep: self.sleep.as_ref().map(Sleep::view),
@@ -1154,7 +1274,7 @@ mod tests {
         queue
     }
 
-    fn sync_token(revision: &str, sequence: u64) -> QueueSyncToken {
+    pub(super) fn sync_token(revision: &str, sequence: u64) -> QueueSyncToken {
         QueueSyncToken {
             patch: None,
             scope: None,
@@ -1164,6 +1284,7 @@ mod tests {
             revision: revision.into(),
             sequence,
             resume: None,
+            restore: None,
         }
     }
 
@@ -1574,6 +1695,116 @@ mod tests {
         q.remove_deleted(&HashSet::from(["y", "z"]));
         assert_eq!(q.preview().next_track_id.as_deref(), Some("c"));
         assert!(!q.index_by_id.contains_key("b"));
+    }
+
+    #[test]
+    fn restore_duplicate_queue_and_consume_only_once() {
+        for natural in [true, false] {
+            let mut q = PlaybackQueue::default();
+            q.sync(tracks(&["A", "B", "C"]), 0, vec![], false, false);
+            let saved = edited_session(
+                |edit| {
+                    q.edit(edit);
+                    q.preview()
+                },
+                tracks(&["X", "Y", "X"]),
+            );
+            let mut q = PlaybackQueue::default();
+            let sync = |sequence| QueueSyncToken {
+                selection: Some(0),
+                extras: tracks(&["X", "Y"]),
+                restore: Some(saved.clone()),
+                ..sync_token("v1", sequence)
+            };
+            q.sync_update(
+                Some(tracks(&["A", "B", "C"])),
+                0,
+                vec![],
+                false,
+                false,
+                sync(1),
+            )
+            .unwrap();
+            assert_eq!(q.current_track().unwrap().id, "A");
+            for (i, id) in ["X", "Y", "B", "C"].into_iter().enumerate() {
+                assert_eq!(q.preview().next_track_id.as_deref(), Some(id));
+                match q.candidate(TrackAdvance::Next, natural) {
+                    Candidate::Temporary(_) => q.start_temporary(),
+                    Candidate::Regular => {
+                        q.advance(TrackAdvance::Next);
+                    }
+                    _ => panic!(),
+                }
+                let preview = q
+                    .sync_update(None, 0, vec![], false, false, sync(i as u64 + 2))
+                    .unwrap();
+                assert_eq!(preview.current_track_id.as_deref(), Some(id));
+            }
+            q.edit(QueueEdit::Append {
+                tracks: tracks(&["X"]),
+            });
+            assert_eq!(q.pending[0].entry_id, 4);
+        }
+    }
+
+    pub(super) fn edited_session(
+        mut edit: impl FnMut(QueueEdit) -> PlaybackQueuePreview,
+        items: Vec<PlaybackQueueTrack>,
+    ) -> QueueRestore {
+        edit(QueueEdit::Append { tracks: items });
+        edit(QueueEdit::Move {
+            id: 3,
+            before: Some(1),
+        });
+        edit(QueueEdit::Remove { id: 1 });
+        // 已移除的目标不能被误当成队尾。
+        let preview = edit(QueueEdit::Move {
+            id: 3,
+            before: Some(1),
+        });
+        assert_eq!(preview.current_track_id.as_deref(), Some("A"));
+        assert_eq!(preview.temporary[0].entry_id, 3);
+        assert_eq!(preview.temporary[1].entry_id, 2);
+        serde_json::from_value(serde_json::json!({
+            "cursor": preview.cursor, "shuffleMode": preview.shuffle_mode,
+            "temporary": preview.temporary.iter().map(|e| serde_json::json!({
+                "entryId": e.entry_id, "trackId": e.track.id
+            })).collect::<Vec<_>>(),
+            "activeTemporaryId": preview.active_temporary_id
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn restore_active_temporary_with_shuffle_history_and_reserved_next() {
+        let mut q = shuffled_queue();
+        q.select_track(2);
+        q.select_track(3);
+        q.advance(TrackAdvance::Previous);
+        q.edit(QueueEdit::Append {
+            tracks: tracks(&["x"]),
+        });
+        q.start_temporary();
+        let mut saved = QueueRestore {
+            cursor: q.preview().cursor.unwrap(),
+            shuffle_mode: true,
+            active_temporary_id: Some("x".into()),
+            temporary: vec![SavedEntry {
+                entry_id: 7,
+                track_id: "gone".into(),
+            }],
+        };
+        let mut restored = shuffled_queue();
+        let extra = HashMap::from([("x".into(), tracks(&["x"]).remove(0))]);
+        restored.restore_session(saved.clone(), &extra);
+        assert_eq!(restored.current_track().unwrap().id, "x");
+        assert_eq!(restored.advance(TrackAdvance::Next).unwrap().id, "d");
+        assert_eq!(restored.advance(TrackAdvance::Previous).unwrap().id, "c");
+        assert_eq!(restored.advance(TrackAdvance::Previous).unwrap().id, "a");
+        saved.cursor.history.truncate(2);
+        saved.cursor.next_id = Some("b".into());
+        restored.restore_session(saved, &extra);
+        assert_eq!(restored.preview().next_track_id.as_deref(), Some("b"));
     }
 
     #[test]

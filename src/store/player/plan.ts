@@ -9,7 +9,9 @@ const get = usePlayerStore.getState;
 const set = usePlayerStore.setState;
 let edits = Promise.resolve();
 
-type Edit = { action: "prepend" | "append"; tracks: Track[] } | { action: "remove"; id: number } | { action: "clear" };
+type Edit = { action: "prepend" | "append"; tracks: Track[] }
+  | { action: "move"; id: number; before: number | null }
+  | { action: "remove"; id: number } | { action: "clear" };
 
 // 连续点歌按点击顺序提交，显示只用 Rust 返回的队列。
 export function editTemporary(edit: Edit) {
