@@ -232,6 +232,10 @@ export interface PlaybackQueuePreview {
 
 export interface PlayerStore {
   playlist: Track[];
+  /** 首次完整曲库返回前，导入产生的临时首项不能覆盖续播存档。 */
+  restorePending: boolean;
+  /** 启动期间暂缓提交可由系统媒体键直接播放的队列。 */
+  waitForOutput: (() => Promise<void>) | null;
   /** 按不可变摘要引用缓存按需加载的详情，元数据替换后自动失效。 */
   lyricsCache: ReadonlyMap<Track, Track>;
   /** 后端保留的下一首，仅用于运行时预览，不持久化。 */

@@ -41,7 +41,36 @@ export function useHydratePlayerStore() {
     });
     // 播放配置立即水合；只把曲库扫描留到空闲时，避免首个点击使用默认音量。
     const hydration = usePlayerStore.persist.rehydrate();
-    void Promise.resolve(hydration).then(async () => {
+    const initializeOutput = async () => {
+      const failures: string[] = [];
+      const guard = async (label: string, step: () => Promise<unknown>) => {
+        if (cancelled) return;
+        try {
+          await step();
+        } catch (error) {
+          console.warn(`启动同步失败：${label}`, error);
+          failures.push(label);
+        }
+      };
+      const get = usePlayerStore.getState;
+      if (isTauriRuntime()) {
+        await guard("响度均衡", () => invoke("set_replay_gain", { mode: get().replayGainMode }));
+        await guard("音量", async () => {
+          // IPC 等待期间仍可拖动或静音，确认最后一次写入与界面一致。
+          while (!cancelled) {
+            const { isMuted, volume } = get();
+            await invoke("set_volume", { volume: isMuted ? 0 : volumeToGain(volume) });
+            if (get().isMuted === isMuted && get().volume === volume) break;
+          }
+        });
+      }
+      await guard("输出设备", async () => {
+        await get().loadDevices({ restoreSelection: true });
+        if (isTauriRuntime() && !get().currentDeviceId) throw new Error("尚未确认输出设备");
+      });
+      return failures;
+    };
+    const startup = Promise.resolve(hydration).then(async () => {
       if (cancelled) return;
       const restored = usePlayerStore.getState();
       if ((restored.driverKind as string) === "usb") {
@@ -49,33 +78,32 @@ export function useHydratePlayerStore() {
       } else if (restored.driverKind === "asio") {
         usePlayerStore.setState({ driverKind: "direct" });
       }
-      // FE2-02：曲库读取与音量 / 设备同步没有依赖关系。此前这几步串在一条
-      // await 链上，任何一步抛错（例如音频引擎线程没起来）都会跳过曲库加载，
-      // 用户看到空曲库以为数据丢了。各步分别兜底，失败项汇总提示。
-      const failedSteps: string[] = [];
-      const guard = async (label: string, step: () => unknown) => {
-        try {
-          await step();
-        } catch (error) {
-          console.warn(`启动同步失败：${label}`, error);
-          failedSteps.push(label);
-        }
-      };
-      if (isTauriRuntime()) {
-        await guard("响度均衡", () => invoke("set_replay_gain", { mode: restored.replayGainMode }));
-        await guard("音量", () =>
-          invoke("set_volume", { volume: restored.isMuted ? 0 : volumeToGain(restored.volume) })
-        );
-      }
-      if (cancelled) return;
       restored.normalizeLibrary();
-      await guard("输出设备", () => restored.loadDevices({ restoreSelection: true }));
-      if (cancelled) return;
-      await libraryEventsReady;
-      if (cancelled) return;
-      cancelLibraryLoad = runWhenIdle(() => {
-        void usePlayerStore.getState().loadBackendLibrary();
-      }, 1800);
+      void libraryEventsReady.then(() => {
+        if (cancelled) return;
+        cancelLibraryLoad = runWhenIdle(() => {
+          void usePlayerStore.getState().loadBackendLibrary();
+        }, 1800);
+      });
+      return initializeOutput();
+    });
+    // 队列一旦提交，系统媒体键就能绕过前端直接起播。启动失败后允许下次操作重试。
+    let pending: Promise<string[] | undefined> | undefined = startup;
+    const waitForOutput = async () => {
+      const attempt = pending ??= initializeOutput();
+      const failures = await attempt;
+      if (cancelled || !failures) throw new Error("播放初始化已取消");
+      if (failures.includes("音量") || failures.includes("输出设备")) {
+        if (pending === attempt) pending = undefined;
+        throw new Error("音量或输出设备未就绪，请重试");
+      }
+      if (usePlayerStore.getState().waitForOutput === waitForOutput) {
+        usePlayerStore.setState({ waitForOutput: null });
+      }
+    };
+    if (isTauriRuntime()) usePlayerStore.setState({ waitForOutput });
+    void startup.then(async (failedSteps) => {
+      if (cancelled || !failedSteps) return;
       // 等待设备配置后重新读取，避免把用户刚修改的任务栏设置覆盖回旧值。
       const state = usePlayerStore.getState();
       if (!isTauriRuntime()) return;
@@ -140,6 +168,9 @@ export function useHydratePlayerStore() {
     void Promise.resolve(useEqStore.persist.rehydrate());
     return () => {
       cancelled = true;
+      if (usePlayerStore.getState().waitForOutput === waitForOutput) {
+        usePlayerStore.setState({ waitForOutput: null });
+      }
       cancelLibraryLoad?.();
       unsubscribeProblems();
       unlisteners.forEach((unlisten) => unlisten());

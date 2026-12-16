@@ -9,6 +9,7 @@
 /** 同一设置串行提交；旧成功仍更新确认值，失败不能把乐观值当作回滚基线。 */
 export function createConfirmedQueue<T>() {
   let confirmed: T;
+  let drained = Promise.resolve();
   const queue: Array<() => Promise<void>> = [];
   const drain = async () => {
     while (queue.length > 0) {
@@ -36,7 +37,8 @@ export function createConfirmedQueue<T>() {
       confirmed = value;
       await onSuccess();
     });
-    if (idle) void drain();
+    if (idle) drained = drain();
+    return drained;
   };
 }
 

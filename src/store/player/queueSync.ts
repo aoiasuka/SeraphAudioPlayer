@@ -113,6 +113,12 @@ function queuePatch(base: { revision: string; queue: Track[] }, queue: Track[]) 
 }
 
 export function syncPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Promise<void> {
+  const wait = get().waitForOutput;
+  if (wait) return wait().then(() => submitPlaybackQueue(get, set));
+  return submitPlaybackQueue(get, set);
+}
+
+function submitPlaybackQueue(get: PlayerStoreGet, set: PlayerStoreSet): Promise<void> {
   const state = get();
   for (const request of pending) {
     if (request.sequence === sequence && sameQueueState(request.state, state)) return request.promise;

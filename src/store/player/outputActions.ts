@@ -29,13 +29,13 @@ async function applyOutputConfiguration(
       if (!isStillCurrent()) return false;
       if (!configurationUnchanged()) continue;
       currentDeviceId = selectedDevice.id;
-      set({ currentDeviceId, preferredDeviceId: currentDeviceId });
+      set({ currentDeviceId });
     }
     // 音量在下发前读取，不能恢复配置开始时的旧静音状态。
     const { volume, isMuted } = get();
     await sendCommandAsync("set_volume", { volume: isMuted ? 0 : volumeToGain(volume) });
     if (!isStillCurrent()) return false;
-    if (configurationUnchanged()) return true;
+    if (configurationUnchanged() && get().volume === volume && get().isMuted === isMuted) return true;
   }
   return false;
 }
@@ -132,6 +132,8 @@ export function createOutputActions(
   get: PlayerStoreGet
 ): Pick<PlayerStore, "loadDevices" | "selectDevice" | "setDriver" | "setSmtcEnabled" | "setRememberPlayback" | "setAutoUpdateCheck" | "setTaskbarButtonsEnabled" | "setTaskbarProgressEnabled" | "setTaskbarLyricsEnabled" | "setTaskbarLyricsClickThrough" | "setTaskbarLyricsPosition" | "toggleDeviceMenu" | "closeDeviceMenu"> {
   let deviceRequest = 0;
+  let restoringDevices: Promise<void> | undefined;
+  let deviceSelection: Promise<void> | undefined;
   let deviceRevision = 0;
   let driverRevision = 0;
   const enqueueDevice = createConfirmedQueue<string>();
@@ -188,41 +190,50 @@ export function createOutputActions(
   };
   return {
   loadDevices: (options) => {
+    // 启动时打开菜单仅需共用在途枚举，避免取消尚未完成的首选设备恢复。
+    if (!options && restoringDevices) return restoringDevices.catch(() => {});
     const request = ++deviceRequest;
     const deviceAtStart = deviceRevision;
     const driverAtStart = driverRevision;
     const isCurrent = () => request === deviceRequest &&
       deviceAtStart === deviceRevision && driverAtStart === driverRevision;
-    return invoke<BackendDevice[]>("list_devices")
+    const loading = invoke<BackendDevice[]>("list_devices")
       .then(async (devices) => {
         if (request !== deviceRequest) return;
-        if (!Array.isArray(devices)) return;
+        if (!Array.isArray(devices)) throw new Error("输出设备列表无效");
         const normalized = devices.map(normalizeDevice);
         set({ devices: normalized });
         if (!options?.restoreSelection || !isCurrent()) return;
         if (normalized.length === 0) throw new Error("没有可用的输出设备");
         const currentDeviceId = get().preferredDeviceId || get().currentDeviceId;
         const currentDevice = findDeviceByCurrentId(normalized, currentDeviceId);
-        const selectedDeviceId =
-          currentDevice?.id ??
-          normalized.find((device) => device.isDefault)?.id ??
-          normalized[0]!.id;
+        const selected = currentDevice ?? normalized.find((device) => device.isDefault) ?? normalized[0]!;
         const driver = get().driverKind;
         await sendCommandAsync("set_output_driver", { driver });
         if (!isCurrent() || get().driverKind !== driver) return;
-        await sendCommandAsync("select_output_device", { deviceId: selectedDeviceId });
-        if (isCurrent()) set({ currentDeviceId: selectedDeviceId, preferredDeviceId: selectedDeviceId });
+        await sendCommandAsync("select_output_device", { deviceId: selected.id });
+        if (!isCurrent()) return;
+        const fallback = Boolean(currentDeviceId && !currentDevice);
+        set({ currentDeviceId: selected.id, preferredDeviceId: fallback ? currentDeviceId : selected.id });
+        if (fallback) get().showNotification(`首选输出设备不可用，本次临时使用「${selected.name}」，已保留原首选设备`);
       })
       .catch((err) => {
         if (!isCurrent()) return;
         if (options?.restoreSelection) throw err;
         console.warn("Tauri command failed: list_devices", err);
+      })
+      // 改选会中止原恢复流程。当前 ID 是乐观值，须等待手动选择确认或回滚。
+      .then(() => options?.restoreSelection ? deviceSelection : undefined)
+      .finally(() => {
+        if (restoringDevices === loading) restoringDevices = undefined;
       });
+    if (options?.restoreSelection) restoringDevices = loading;
+    return loading;
   },
 
   selectDevice: (id) => {
     const { currentDeviceId, deviceMenuOpen } = get();
-    if (currentDeviceId === id) {
+    if (currentDeviceId === id && get().preferredDeviceId === id) {
       if (deviceMenuOpen) set({ deviceMenuOpen: false });
       return;
     }
@@ -231,7 +242,7 @@ export function createOutputActions(
     const revision = ++deviceRevision;
     set({ currentDeviceId: id, deviceMenuOpen: false });
     // 后续请求等待前项确认；旧请求成功也会推进回滚基线，但不覆盖最新界面意图。
-    enqueueDevice(currentDeviceId, id,
+    deviceSelection = enqueueDevice(currentDeviceId, id,
       async () => {
         if (!currentDeviceId) await sendCommandAsync("set_output_driver", { driver: get().driverKind });
         await sendCommandAsync("select_output_device", { deviceId: id });

@@ -222,6 +222,29 @@ describe("切歌时的歌词时间轴", () => {
     expect(usePlayerStore.getState().currentTime).toBe(8);
   });
 
+  it("单击、暂停切歌和起播失败不重排最近播放，确认同曲起播后才移到首位", async () => {
+    renderHook(usePlayback);
+    const get = usePlayerStore.getState;
+    act(() => get().loadTrack(1));
+    expect(get().recentTrackIds).toEqual(["a"]);
+    emit({ type: "track_changed", track_id: "b" });
+    expect(get().recentTrackIds).toEqual(["a"]);
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "play") throw new Error("无法播放");
+    });
+    await act(async () => get().loadTrack(1, { forcePlay: true }));
+    expect(get().notification?.text).toContain("无法播放");
+    expect(get().recentTrackIds).toEqual(["a"]);
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    await act(async () => get().loadTrack(1, { forcePlay: true }));
+    expect(get().recentTrackIds).toEqual(["a"]);
+    emit({ type: "playback_started", track_id: "b" });
+    const recent = get().recentTrackIds;
+    expect(recent).toEqual(["b", "a"]);
+    emit({ type: "playback_started", track_id: "b" });
+    expect(get().recentTrackIds).toBe(recent);
+  });
+
   it("收到起播事件即可同步曲目，不依赖额外的切歌事件", () => {
     renderHook(usePlayback);
     emit({ type: "playback_started", track_id: "b" });

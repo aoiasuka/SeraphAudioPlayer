@@ -284,6 +284,133 @@ it("BUG-06：静音同步不等待空闲曲库加载", async () => {
   expect(invokeMock.mock.calls.some(([command]) => command === "get_playlist")).toBe(false);
 });
 
+describe("0.8.5 启动与播放", () => {
+  const key = "seraph-player-state";
+  const get = usePlayerStore.getState;
+  const speakers = [{ id: "speaker", name: "扬声器", isDefault: true }];
+  const save = (state: Record<string, unknown>) =>
+    localStorage.setItem(key, JSON.stringify({ version: 3, state }));
+
+  it.each(["静音", "调低", "取消静音", "卸载"])("响度同步等待期间%s，旧音量不会回写", async (action) => {
+    const gain = deferred<void>();
+    save({ volume: 0.6, isMuted: action === "取消静音" });
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "set_replay_gain") return gain.promise;
+      if (command === "list_devices") return speakers;
+    });
+    const hook = renderHook(useHydratePlayerStore);
+    await flush();
+    expect(invokeMock).toHaveBeenCalledWith("set_replay_gain", expect.anything());
+    if (action === "卸载") hook.unmount();
+    else if (action === "调低") get().setVolume(0.25);
+    else get().toggleMute();
+    gain.resolve();
+    await flush();
+    const writes = invokeMock.mock.calls.filter(([cmd]) => cmd === "set_volume");
+    if (action === "卸载") {
+      expect(writes).toHaveLength(0);
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "list_devices")).toBe(false);
+    } else {
+      const volume = action === "静音" ? 0 : action === "调低" ? 0.25 : 0.6;
+      expect(get()).toMatchObject({ volume, isMuted: volume === 0 });
+      expect(writes.at(-1)?.[1]?.volume).toBeCloseTo(volume ** 3);
+    }
+  });
+
+  it("设备枚举期间可查曲库，队列与起播等待配置确认，保留最后一次选曲", async () => {
+    const devices = deferred<typeof speakers>();
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === "get_playlist") return [track("a"), track("b")];
+      if (cmd === "list_devices") return devices.promise;
+    });
+    renderHook(useHydratePlayerStore);
+    await flush();
+    vi.advanceTimersByTime(5000);
+    expect(get().playlist.map(t => t.id)).toEqual(["a", "b"]);
+    get().loadTrack(0, { forcePlay: true });
+    get().loadTrack(1, { forcePlay: true });
+    await flush();
+    const commands = () => invokeMock.mock.calls.map(([cmd]) => cmd);
+    expect(commands()).not.toContain("sync_playback_queue");
+    expect(commands()).not.toContain("play");
+    devices.resolve(speakers);
+    await flush();
+    expect(commands().indexOf("sync_playback_queue")).toBeGreaterThan(commands().indexOf("select_output_device"));
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "play").map(([, args]) => args?.trackId)).toEqual(["b"]);
+  });
+
+  it("设备恢复中途改选时等待后端确认，不能按乐观选择提前提交队列", async () => {
+    const driver = deferred<void>();
+    const selected = deferred<void>();
+    let calls = 0;
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === "get_playlist") return [track("a")];
+      if (cmd === "list_devices") return [...speakers, { id: "dac", name: "DAC" }];
+      if (cmd === "set_output_driver" && ++calls === 1) return driver.promise;
+      if (cmd === "select_output_device") return selected.promise;
+    });
+    renderHook(useHydratePlayerStore);
+    await flush();
+    get().selectDevice("dac");
+    const sync = syncPlaybackQueue(get, usePlayerStore.setState);
+    driver.resolve();
+    await flush();
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "sync_playback_queue")).toBe(false);
+    selected.resolve();
+    await sync;
+    expect(get().preferredDeviceId).toBe("dac");
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "sync_playback_queue")).toBe(true);
+  });
+
+  it.each([true, false])("临时回退及起播不改写首选，主动选择扬声器 %s", async (choose) => {
+    save({ currentDeviceId: "dac" });
+    let devices = speakers;
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === "list_devices") return devices;
+      if (cmd === "get_playlist") return [track("a")];
+    });
+    renderHook(useHydratePlayerStore);
+    await flush();
+    expect(get().notification?.text).toContain("临时使用「扬声器」");
+    expect(get()).toMatchObject({ currentDeviceId: "speaker", preferredDeviceId: "dac" });
+    get().togglePlayback();
+    await flush();
+    expect(invokeMock).toHaveBeenCalledWith("play", expect.anything());
+    expect(get().preferredDeviceId).toBe("dac");
+    if (choose) get().selectDevice("speaker");
+    await flush();
+    vi.advanceTimersByTime(350);
+    const preferred = choose ? "speaker" : "dac";
+    expect(JSON.parse(localStorage.getItem(key)!).state.currentDeviceId).toBe(preferred);
+    devices = [...speakers, { id: "dac", name: "DAC", isDefault: false }];
+    await get().loadDevices({ restoreSelection: true });
+    expect(get().currentDeviceId).toBe(preferred);
+  });
+
+  it.each([true, false])("首次读取期间导入 B，主动选择 B %s", async (choose) => {
+    save({ persistedCurrentTrackId: "a", persistedCurrentTime: 85 });
+    const library = deferred<Track[]>();
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === "list_devices") return speakers;
+      if (cmd === "get_playlist") return library.promise;
+      if (cmd === "import_tracks") return [track("b")];
+    });
+    renderHook(useHydratePlayerStore);
+    await flush();
+    await get().importLocalTracks([track("b").path]);
+    if (choose) get().loadTrack(0);
+    vi.advanceTimersByTime(350);
+    expect(JSON.parse(localStorage.getItem(key)!).state).toMatchObject({
+      persistedCurrentTrackId: choose ? "b" : "a", persistedCurrentTime: choose ? 0 : 85,
+    });
+    library.resolve([track("a"), track("b")]);
+    await flush();
+    expect(get().currentTrack()?.id).toBe(choose ? "b" : "a");
+    expect(get().currentTime).toBe(choose ? 0 : 85);
+    expect(get().systemResume).toEqual(choose ? null : { trackId: "a", seconds: 85 });
+  });
+});
+
 describe("0.7.0 启动与播放路径", () => {
   const key = "seraph-player-state";
   const get = usePlayerStore.getState;

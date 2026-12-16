@@ -112,10 +112,10 @@ export function migratePersistedPlayerState(persistedState: unknown) {
   return {
     currentTrackIndex: Math.max(0, Math.trunc(finiteNumber(state.currentTrackIndex, 0))),
     persistedCurrentTrackId:
-      typeof state.persistedCurrentTrackId === "string" && state.persistedCurrentTrackId
+      state.rememberPlayback !== false && typeof state.persistedCurrentTrackId === "string" && state.persistedCurrentTrackId
         ? state.persistedCurrentTrackId
         : null,
-    persistedCurrentTime: Math.max(0, finiteNumber(state.persistedCurrentTime, 0)),
+    persistedCurrentTime: state.rememberPlayback === false ? 0 : Math.max(0, finiteNumber(state.persistedCurrentTime, 0)),
     recentTrackIds: stringArray(state.recentTrackIds).slice(0, 12),
     volume: state.isMuted === true ? 0 : volume,
     isMuted: state.isMuted === true || volume === 0,
@@ -185,6 +185,8 @@ export const usePlayerStore = create<PlayerStore>()(
 
       return {
         playlist: [],
+        restorePending: true,
+        waitForOutput: null,
         lyricsCache: new Map(),
         playbackQueuePreview: null,
         manualSelection: 0,
@@ -327,15 +329,17 @@ export const usePlayerStore = create<PlayerStore>()(
       },
       partialize: (state) => ({
         currentTrackIndex: state.currentTrackIndex,
-        // 发现1：持久化当前曲目 id；playlist 未加载（为空）时回退到已持久化的 id。
+        // 首次加载期间可能已导入部分曲目，仍以待恢复的存档为准。
         // v3：记忆播放关闭时不写入曲目/位置，磁盘上不留播放痕迹。
         persistedCurrentTrackId: state.rememberPlayback
-          ? state.playlist[state.currentTrackIndex]?.id ?? state.persistedCurrentTrackId
+          ? state.restorePending && state.persistedCurrentTrackId
+            ? state.persistedCurrentTrackId
+            : state.playlist[state.currentTrackIndex]?.id ?? state.persistedCurrentTrackId
           : null,
         // 播放进度按 5 秒粒度持久化：恢复误差 ≤5s，同时把播放中每秒 tick
         // 触发的 localStorage 写频率压到 1/5Hz
         persistedCurrentTime: state.rememberPlayback
-          ? state.playlist.length === 0 && state.currentTime === 0
+          ? state.restorePending && state.persistedCurrentTrackId
             ? state.persistedCurrentTime
             : Math.floor(Math.max(0, state.currentTime) / 5) * 5
           : 0,
@@ -348,7 +352,7 @@ export const usePlayerStore = create<PlayerStore>()(
         liked: state.liked,
         likedAt: state.likedAt,
         userPlaylists: state.userPlaylists,
-        currentDeviceId: state.preferredDeviceId || state.currentDeviceId,
+        currentDeviceId: state.preferredDeviceId,
         driverKind: state.driverKind,
         replayGainMode: state.replayGainMode,
         followCover: state.followCover,

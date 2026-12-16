@@ -168,8 +168,12 @@ export function usePlayback() {
             : undefined;
       usePlayerStore.setState((state) => {
         const index = trackId ? trackIndexById(state.playlist).get(trackId) ?? -1 : -1;
-        const playing = event.type === "playback_started" ? { isPlaying: true, systemResume: null } : {};
         if (trackId && index < 0) return {}; // 已移除曲目的迟到起播事件
+        // 暂停时切歌只收到 TrackChanged。真正起播（含媒体键、无缝衔接）才写历史。
+        const playing = event.type === "playback_started" ? {
+          isPlaying: true, systemResume: null, restorePending: false,
+          recentTrackIds: trackId ? withRecentTrack(state.recentTrackIds, trackId) : state.recentTrackIds,
+        } : {};
         if (!trackId) return playing;
         // PlaybackStarted 也带曲目身份：即使遗漏 TrackChanged，歌词仍能跟随起播。
         if (event.type === "playback_started" && index === state.currentTrackIndex) {
@@ -185,7 +189,7 @@ export function usePlayback() {
           outputLatency: 0,
           currentTime: 0,
           persistedCurrentTime: 0,
-          recentTrackIds: withRecentTrack(state.recentTrackIds, trackId),
+          restorePending: false,
         };
       });
       return;

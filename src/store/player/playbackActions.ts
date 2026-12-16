@@ -25,6 +25,7 @@ const volumeDebounce: VolumeDebounceState = { timer: null, pending: null };
 export const seekGuard = { until: 0, target: 0 };
 
 export function withRecentTrack(ids: string[], trackId: string) {
+  if (ids[0] === trackId) return ids;
   return [trackId, ...ids.filter((id) => id !== trackId)].slice(0, 12);
 }
 
@@ -123,7 +124,7 @@ export function createPlaybackActions(
         throw err;
       }
       if (!current()) return;
-      if (!isTauriRuntime()) set({ isPlaying: true });
+      if (!isTauriRuntime()) set({ isPlaying: true, recentTrackIds: withRecentTrack(get().recentTrackIds, ready.id) });
       if (announce) get().showNotification(`正在播放: ${ready.title}`);
     });
   }
@@ -198,6 +199,7 @@ export function createPlaybackActions(
       return;
     }
 
+    if (get().restorePending) set({ restorePending: false, persistedCurrentTime: 0 });
     playSelected(track, bumpPlayEpoch(track.cacheMissing ? track.id : undefined), undefined, true);
   },
 
@@ -257,7 +259,7 @@ export function createPlaybackActions(
         manualSelection: get().manualSelection + 1,
         playScope, currentTrackIndex, currentTime: 0,
         persistedCurrentTime: 0, systemResume: null,
-        recentTrackIds: withRecentTrack(get().recentTrackIds, track.id),
+        restorePending: false,
       });
     };
     // 下载期间保留旧曲的选择、队列、进度与暂停能力。
@@ -285,7 +287,7 @@ export function createPlaybackActions(
     seekGuard.until = Date.now() + 400;
     seekGuard.target = seconds;
     sendCommand("seek", { seconds });
-    set({ currentTime: seconds, persistedCurrentTime: 0, systemResume: null });
+    set({ currentTime: seconds, persistedCurrentTime: 0, systemResume: null, restorePending: false });
   },
 
   tick: () => tickBrowserPlayback(set, get),

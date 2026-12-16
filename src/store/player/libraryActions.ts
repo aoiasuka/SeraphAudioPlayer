@@ -603,12 +603,20 @@ export function createLibraryActions(
             lyricsLoaded: (track.lyrics?.lines.length ?? 0) > 0,
           }))
         : response;
-      if (!Array.isArray(cached) || cached.length === 0) return;
+      if (!Array.isArray(cached)) return;
+      if (cached.length === 0) {
+        if (get().restorePending) {
+          set({ restorePending: false, persistedCurrentTrackId: null, persistedCurrentTime: 0 });
+        }
+        return;
+      }
 
       set((state) => {
-        // 发现1：playlist 尚未加载（启动水合）时用持久化的曲目 id 恢复上次播放位置
-        const prevId =
-          state.playlist[state.currentTrackIndex]?.id ?? state.persistedCurrentTrackId;
+        const restoring = state.restorePending && state.rememberPlayback && !state.isPlaying;
+        // 列表被清空后重读也需要按原 ID 重定位，但只在首次恢复时使用旧进度。
+        const currentId = state.playlist[state.currentTrackIndex]?.id;
+        const prevId = restoring && state.persistedCurrentTrackId
+          ? state.persistedCurrentTrackId : currentId ?? state.persistedCurrentTrackId;
         const merged = dedupeTracksWithLiked(
           mergeTracksByPathWithStats(state.playlist, cached).playlist,
           state.liked,
@@ -624,11 +632,9 @@ export function createLibraryActions(
         // v0.4.2：记忆播放关闭时不恢复位置。
         const restoredTrack = remapped >= 0 ? merged.playlist[remapped] ?? null : null;
         const shouldRestoreTime =
-          state.rememberPlayback &&
-          state.playlist.length === 0 &&
+          restoring &&
           state.persistedCurrentTime > 0 &&
           state.persistedCurrentTrackId === restoredTrack?.id &&
-          !state.isPlaying &&
           state.currentTime === 0 &&
           restoredTrack !== null;
         const restoredTime = shouldRestoreTime
@@ -641,6 +647,7 @@ export function createLibraryActions(
           : null;
         return {
           ...merged,
+          restorePending: false,
           currentTrackIndex: remapped >= 0 ? remapped : 0,
           persistedCurrentTrackId:
             (remapped >= 0 ? prevId : merged.playlist[0]?.id) ?? null,
