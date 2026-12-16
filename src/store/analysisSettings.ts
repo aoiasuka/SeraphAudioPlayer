@@ -54,6 +54,9 @@ interface AnalysisSettingsState extends AnalysisSettingsData {
   setFieldQualityMode: (mode: FieldQualityMode) => void;
   selectLayout: (id: string) => void;
   saveLayout: (name: string) => void;
+  renameLayout: (id: string, name: string) => void;
+  copyLayout: (id: string, name: string) => void;
+  overwriteLayout: () => void;
   setRoot: (root: LayoutNode) => void;
   toggleLock: () => void;
   past: Snapshot[];
@@ -116,7 +119,18 @@ export function migrateAnalysisSettings(persisted: unknown): AnalysisSettingsDat
 function snapshot(s: Snapshot): Snapshot {
   return { ...profileOf(s), activePresetId: s.activePresetId, layouts: s.layouts };
 }
+export function availableLayoutName(layouts: NamedLayout[], name: string) {
+  const trimmed = name.trim();
+  return trimmed.length > 0 && trimmed.length <= 40 &&
+    ![...presets, ...layouts].some(p => p.name === trimmed);
+}
+
+export function layoutModified(current: Profile, saved: NamedLayout) {
+  return JSON.stringify(profileOf(current)) !== JSON.stringify(profileOf(saved));
+}
 function change(state: AnalysisSettingsState, patch: Partial<Snapshot>) {
+  // 重复选择同一模式不应占用撤销步数，也不能清空待重做的操作。
+  if ((Object.keys(patch) as (keyof Snapshot)[]).every(key => state[key] === patch[key])) return state;
   return {
     ...patch, panels: visibility(patch.root ?? state.root),
     past: [...state.past.slice(-29), snapshot(state)], future: [],
@@ -162,12 +176,28 @@ export const useAnalysisSettingsStore = create<AnalysisSettingsState>()(
       setFieldQualityMode: (fieldQualityMode) => set({ fieldQualityMode }),
       selectLayout: activePresetId => set(state => {
         const profile = [...presets, ...state.layouts].find(l => l.id === activePresetId);
-        return profile ? change(state, { ...profileOf(profile), activePresetId }) : state;
+        if (!profile || (activePresetId === state.activePresetId && !layoutModified(state, profile))) return state;
+        return change(state, { ...profileOf(profile), activePresetId });
       }),
       saveLayout: name => set(state => {
-        if (!name.trim()) return state;
+        if (!availableLayoutName(state.layouts, name)) return state;
         const saved = { ...profileOf(state), id: crypto.randomUUID(), name: name.trim() };
         return change(state, { activePresetId: saved.id, layouts: [...state.layouts, saved] });
+      }),
+      renameLayout: (id, name) => set(state => {
+        if (!state.layouts.some(p => p.id === id) || !availableLayoutName(state.layouts, name)) return state;
+        return change(state, { layouts: state.layouts.map(p => p.id === id ? { ...p, name: name.trim() } : p) });
+      }),
+      copyLayout: (id, name) => set(state => {
+        const source = state.layouts.find(p => p.id === id);
+        if (!source || !availableLayoutName(state.layouts, name)) return state;
+        const copy = { ...source, id: crypto.randomUUID(), name: name.trim() };
+        return change(state, { layouts: [...state.layouts, copy] });
+      }),
+      overwriteLayout: () => set(state => {
+        const active = state.layouts.find(p => p.id === state.activePresetId);
+        if (!active || !layoutModified(state, active)) return state;
+        return change(state, { layouts: state.layouts.map(p => p === active ? { ...p, ...profileOf(state) } : p) });
       }),
       deleteLayout: id => set(state => change(state, {
         layouts: state.layouts.filter(l => l.id !== id),

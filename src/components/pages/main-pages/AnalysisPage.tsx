@@ -64,7 +64,7 @@ const fmt1 = (value: number | null) => (value === null ? "--.-" : value.toFixed(
 
 /** 面板套壳：档案编号 + 标题 + 右侧实时读数位 */
 function Panel({
-  id, onDragStart, compact,
+  id, onDragStart, onEditSize, compact,
   no,
   title,
   help,
@@ -79,6 +79,7 @@ function Panel({
 }: {
   id: AnalysisPanelId;
   onDragStart?: React.PointerEventHandler;
+  onEditSize?: () => void;
   compact: boolean;
   no: string;
   help?: string;
@@ -96,6 +97,11 @@ function Panel({
     <section
       data-panel={id}
       data-compact={compact || undefined}
+      onContextMenu={event => {
+        if (!onEditSize || (event.target as Element).closest("button, select, input")) return;
+        event.preventDefault();
+        onEditSize();
+      }}
       onDoubleClick={event => { if ((event.target as Element).closest("canvas")) onToggleSolo(); }}
       style={style}
       className={cn(
@@ -115,10 +121,11 @@ function Panel({
         </span>
         <h2
           data-short={labels[id]}
-          title={`${title} · 拖动标题调整布局，双击或按 Enter 切换 Solo`}
+          title={`${title} · ${onEditSize ? "拖动调整布局，右键或按 F2 设置尺寸。" : ""}双击或按 Enter 切换 Solo`}
           tabIndex={0}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.repeat) onToggleSolo();
+            if (event.key === "F2" && onEditSize) { event.preventDefault(); onEditSize(); }
           }}
           className="cursor-pointer truncate font-tw text-[10px] font-bold tracking-[1px] text-ink2 hover:text-stamp focus-visible:outline-stamp"
         >
@@ -237,6 +244,7 @@ export function AnalysisPage() {
   const sessionId = useMemo(() => createAnalysisSession(), [currentTrackId]);
 
   const settings = useAnalysisSettingsStore();
+  const pageRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<"settings" | "layout" | null>(null);
   const settingsOpen = menu === "settings";
   const settingsBoxRef = useRef<HTMLDivElement | null>(null);
@@ -252,6 +260,29 @@ export function AnalysisPage() {
     settings.root, settings.setRoot, settings.locked || immersiveOpen, solo
   );
   const visibleCount = order.length;
+  const editingEnabled = !solo && !settings.locked && !immersiveOpen;
+  useEffect(() => {
+    if (!editingEnabled) return;
+    const onHistoryKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.altKey || !(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && (key !== "y" || e.shiftKey)) return;
+      const target = e.target;
+      if (!(target instanceof HTMLElement) ||
+          (target !== document.body && !pageRef.current?.contains(target)) ||
+          target.isContentEditable || target.closest("input, textarea, select, [contenteditable]") ||
+          document.querySelector('[role="dialog"], [role="menu"]')) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      const state = useAnalysisSettingsStore.getState();
+      if (key === "y" || e.shiftKey) {
+        if (state.future.length) state.redo();
+      } else if (state.past.length) state.undo();
+    };
+    window.addEventListener("keydown", onHistoryKey);
+    return () => window.removeEventListener("keydown", onHistoryKey);
+  }, [editingEnabled]);
+
   const compactLoudness = panel("loudness").compact;
   const panelProps = (id: AnalysisPanelId) => ({
     id, ...panel(id),
@@ -699,7 +730,7 @@ export function AnalysisPage() {
   }, [view, fieldCache, clock, fieldQuality, immersiveOpen, analysisPerformance]);
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+    <div ref={pageRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <header className="relative z-10 shrink-0">
         <span className="file-tab">FILE — ANALYSIS SUITE</span>
         <div className="folder-card flex min-h-[48px] flex-wrap items-center gap-3 whitespace-nowrap px-4 py-2">
@@ -935,7 +966,7 @@ export function AnalysisPage() {
                 {loudnessShowDeviation ? (
                   <div className={cn(
                     "flex items-center border-t border-line pt-1",
-                    compactLoudness ? "flex-wrap gap-1" : "gap-3"
+                    compactLoudness ? "gap-1" : "gap-3"
                   )}>
                     <label className="flex shrink-0 flex-col gap-0.5 font-tw text-[9px] font-bold tracking-[1px] text-ink3">
                       TARGET 目标
@@ -944,7 +975,10 @@ export function AnalysisPage() {
                         onChange={(event) =>
                           settings.setLoudnessTarget(Number(event.target.value))
                         }
-                        className="h-6 cursor-pointer border-[1.5px] border-line bg-card px-1.5 font-tw text-[11px] font-bold text-ink2 outline-none transition-colors hover:border-ink focus:border-ink"
+                        className={cn(
+                          "h-6 cursor-pointer border-[1.5px] border-line bg-card font-tw font-bold text-ink2 outline-none transition-colors hover:border-ink focus:border-ink",
+                          compactLoudness ? "w-[104px] px-0.5 text-[10px] tracking-normal" : "px-1.5 text-[11px]"
+                        )}
                         aria-label="响度目标"
                       >
                         <option value={-14}>-14 · 流媒体</option>
@@ -977,7 +1011,7 @@ export function AnalysisPage() {
                   levelsMode === "vu" ? "VU · 0VU = -18 dBFS" : "dBFS · PEAK+RMS"
                 }
               >
-                <div className="flex flex-wrap items-center justify-between gap-1 pb-1 font-tw text-[10px] font-bold text-ink3">
+                <div className="analysis-level-readout flex flex-wrap items-center justify-between gap-1 pb-1 font-tw text-[10px] font-bold text-ink3">
                   <span>
                     PEAK{" "}
                     <b ref={setReadout("peakL")} className="text-[12px] text-ink">--.-</b>{" "}

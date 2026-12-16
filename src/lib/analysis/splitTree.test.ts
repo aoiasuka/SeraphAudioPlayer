@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { presets } from "./layoutProfiles";
 import {
-  arrange, leaves, meterIds, minimum, move, parseTree, resize, show, zoneAt,
+  alignmentTarget, arrange, leaf, leaves, meterIds, minimum, move, outerEdge, panelRange, parseTree,
+  resize, show, sizePanel, split, zoneAt,
   type LayoutNode, type Rect,
 } from "./splitTree";
 
@@ -66,26 +67,111 @@ describe("分屏树", () => {
       for (const offset of [-1000, 10000]) {
         const n = resize(root, d, offset);
         checkTree(n, 960, 600);
-        expect(arrange(n, 960, 600).dividers.find(v => v.id === d.id)?.offset).toBe(offset < 0 ? d.min : d.max);
+        expect(arrange(n, 960, 600).dividers.find(v => v.id === d.id)?.position).toBe(offset < 0 ? d.min : d.max);
       }
     }
   });
 
-  it("边缘按最近方向命中，空间不足时降级交换", () => {
+  it("边缘按最近方向命中，小面板也能重新分屏", () => {
     const box: Rect = { left: 0, top: 0, width: 800, height: 400 };
-    const hit = (x: number, y: number, rect = box) => zoneAt(rect, x, y, "spectrum", "spectrogram");
+    const hit = (x: number, y: number, rect = box) => zoneAt(rect, x, y);
     expect(hit(199, 200)).toBe("left");
     expect(hit(200, 200)).toBe("center");
     expect(hit(650, 200)).toBe("right");
     expect(hit(100, 5)).toBe("top");
     expect(hit(400, 399)).toBe("bottom");
-    expect(hit(1, 200, { ...box, width: 480 })).toBe("center");
-    expect(hit(400, 1, { ...box, height: 240 })).toBe("center");
+    expect(hit(1, 200, { ...box, width: 480 })).toBe("left");
+    expect(hit(400, 1, { ...box, height: 240 })).toBe("top");
+    expect(outerEdge(15, 6, 800, 400)).toBe("top");
+    expect(outerEdge(799, 200, 800, 400)).toBe("right");
+    expect(outerEdge(-1, 200, 800, 400)).toBeNull();
+    expect(outerEdge(16, 200, 800, 400)).toBeNull();
+  });
+
+  it.each(["left", "right", "top", "bottom"] as const)("贴到外沿 %s 独占一行或一列，保留隐藏节点", zone => {
+    for (const p of presets) for (const source of meterIds) {
+      const n = move(p.root, source, "board", zone);
+      const box = arrange(n, 1200, 900).boxes[source];
+      if (!box) {
+        expect(n).toBe(p.root);
+        continue;
+      }
+      expect(box).toMatchObject(zone === "left" || zone === "right" ? { height: 900 } : { width: 1200 });
+      expect(zone === "left" ? box.left : zone === "right" ? 1200 - box.left - box.width :
+        zone === "top" ? box.top : 900 - box.top - box.height).toBe(0);
+      checkTree(n, 320, 200);
+      checkTree(n, 1200, 900);
+    }
+  });
+
+  it("内层分隔线先用自身空间，再推动外层，反向拖动也能到达极限", () => {
+    const get = (n: LayoutNode, id: string) => arrange(n, 960, 600).dividers.find(d => d.id === id)!;
+    const d = get(root, "stereo");
+    const local = resize(root, d, 530);
+    expect(get(local, "bottom").position).toBe(get(root, "bottom").position);
+    const pushed = resize(root, d, 400);
+    expect(get(pushed, "bottom").position).toBe(239);
+    expect(get(pushed, "stereo").position).toBe(400);
+    expect(get(pushed, "top").position).toBe(get(root, "top").position);
+    const nested = move(move(move(root, "levels", "board", "right"), "scope", "board", "left"), "field", "board", "right");
+    for (const divider of arrange(nested, 1800, 900).dividers) {
+      for (const pos of [divider.min, divider.max, Math.round((divider.min + divider.max) / 2)]) {
+        const next = resize(nested, divider, pos);
+        checkTree(next, 1800, 900);
+        expect(arrange(next, 1800, 900).dividers.find(v => v.id === divider.id)?.position).toBe(pos);
+      }
+    }
   });
 
   it("拒绝重复节点和无效比例", () => {
     if (root.type !== "split") throw new Error();
     expect(parseTree({ ...root, first: root.second })).toBeNull();
     for (const ratio of [0, 1, NaN, Infinity, "0.5"]) expect(parseTree({ ...root, ratio })).toBeNull();
+  });
+
+  it("错开的两行分属左右两列时，不能跨过中间的整列分隔线吸附", () => {
+    const tree = split("columns", "horizontal",
+      split("left", "vertical",
+        split("upper", "horizontal", leaf("spectrum"), leaf("levels")), leaf("field"), 0.4),
+      split("right", "vertical", leaf("spectrogram"),
+        split("lower", "horizontal", leaf("scope"), leaf("loudness")), 0.7),
+      0.25);
+    const { dividers } = arrange(tree, 1700, 800);
+    const upper = dividers.find(d => d.id === "upper")!;
+    const lower = dividers.find(d => d.id === "lower")!;
+    expect(upper.top + upper.height).toBeLessThan(lower.top);
+    expect(upper.max).toBeGreaterThan(lower.position);
+    expect(alignmentTarget(upper, lower.position, dividers)).toBeUndefined();
+    checkTree(resize(tree, upper, lower.position), 1700, 800);
+  });
+
+  it("联合拖动采用共同范围，保留其他行内的比例", () => {
+    const lines = arrange(root, 960, 600).dividers.filter(d => d.horizontal && d.position === 320);
+    expect(lines).toHaveLength(2);
+    for (const position of [0, 410, 960]) {
+      const next = resize(root, lines[0]!, position, lines);
+      const { boxes } = arrange(next, 960, 600);
+      expect(boxes.loudness!.width).toBe(Math.max(224, Math.min(614, position)));
+      expect(boxes.levels!.width).toBe(boxes.loudness!.width);
+      checkTree(next, 960, 600);
+    }
+  });
+
+  it("精调可达到双轴的最小和最大尺寸，中间面板能同时移动两条边", () => {
+    const nested = move(move(root, "levels", "board", "left"), "scope", "board", "right");
+    for (const tree of [...presets.map(p => p.root), nested]) {
+      const layout = arrange(tree, 1500, 900);
+      for (const id of layout.order) {
+        const { width, height } = layout.boxes[id]!;
+        expect(sizePanel(tree, layout, id, width, height)).toBe(tree);
+        for (const limit of ["min", "max"] as const) {
+          const w = panelRange(layout, id, "width")[limit];
+          const h = panelRange(layout, id, "height")[limit];
+          const next = sizePanel(tree, layout, id, w, h);
+          expect(arrange(next, 1500, 900).boxes[id]).toMatchObject({ width: w, height: h });
+          checkTree(next, 1500, 900);
+        }
+      }
+    }
   });
 });

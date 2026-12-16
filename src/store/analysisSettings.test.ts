@@ -119,4 +119,64 @@ describe("分屏布局", () => {
     expect(state().future).toHaveLength(0);
     expect(JSON.parse(localStorage.getItem("seraph-analysis-settings")!).state).not.toHaveProperty("past");
   });
+
+  it("重复选择模式或当前方案保留撤销和重做历史，仍可重新载入有改动的方案", async () => {
+    state().setLevelsMode("vu");
+    state().setLevelsMode("vu");
+    expect(state().past).toHaveLength(1);
+    state().undo();
+    await useAnalysisSettingsStore.persist.rehydrate();
+    state().setLevelsMode("bar");
+    state().setFieldMode("polar");
+    state().setSpectrogramMode("ridge");
+    state().setScopeSplit(false);
+    state().selectLayout("monitor");
+    expect(state().past).toHaveLength(0);
+    expect(state().future).toHaveLength(1);
+    state().redo();
+    expect(state().levelsMode).toBe("vu");
+    state().selectLayout("monitor");
+    expect(state().levelsMode).toBe("bar");
+    expect(state().past).toHaveLength(2);
+  });
+
+  it("重命名和复制不改变当前调整，覆盖只更新当前个人方案，支持撤销和重启", async () => {
+    state().saveLayout("监看");
+    const id = state().activePresetId;
+    state().setPanelVisible("scope", false);
+    state().setLevelsMode("vu");
+    state().renameLayout(id, "  混音  ");
+    state().copyLayout(id, "备份");
+    const copy = state().layouts[1]!;
+    expect(copy.id).not.toBe(id);
+    expect(copy.levelsMode).toBe("bar");
+    expect(state().activePresetId).toBe(id);
+    expect(state().panels.scope).toBe(false);
+    state().overwriteLayout();
+    expect(state().layouts[0]).toMatchObject({ id, name: "混音", levelsMode: "vu" });
+    state().undo();
+    expect(state().layouts[0]!.levelsMode).toBe("bar");
+    expect(state().levelsMode).toBe("vu");
+    state().redo();
+    await useAnalysisSettingsStore.persist.rehydrate();
+    state().selectLayout(copy.id);
+    expect(state().panels.scope).toBe(true);
+    state().selectLayout(id);
+    expect(state().panels.scope).toBe(false);
+    expect(state().levelsMode).toBe("vu");
+  });
+
+  it("预设不能覆盖或改名，重复名称和空名称不会产生历史", () => {
+    state().overwriteLayout();
+    state().saveLayout("方案");
+    const id = state().activePresetId;
+    state().saveLayout(" 方案 ");
+    state().renameLayout(id, "综合监看");
+    state().renameLayout("monitor", "测试");
+    state().copyLayout(id, " ");
+    state().copyLayout(id, "方案");
+    state().overwriteLayout();
+    expect(state().past).toHaveLength(1);
+    expect(state().layouts.map(p => p.name)).toEqual(["方案"]);
+  });
 });

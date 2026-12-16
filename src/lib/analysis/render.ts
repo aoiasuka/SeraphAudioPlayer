@@ -247,6 +247,7 @@ export function drawLoudnessDeviationBar(
 // ============================================================
 const LEVEL_SCALE = [0, -3, -6, -9, -12, -18, -24, -30, -40, -50, -60];
 const LEVEL_LABELED = new Set([0, -6, -12, -24, -40, -60]);
+const LEVEL_LABELED_NARROW = new Set([0, -12, -24, -40, -60]);
 
 export interface LevelsMeterOptions {
   showPeak: boolean;
@@ -280,15 +281,16 @@ function drawLevelsMeterBg(
   ctx.font = TW9;
   ctx.textAlign = "center";
   ctx.textBaseline = "alphabetic";
+  const labels = x1 - x0 < 140 ? LEVEL_LABELED_NARROW : LEVEL_LABELED;
   for (const db of LEVEL_SCALE) {
     const x = dbX(db);
     ctx.strokeStyle = colors.line;
-    ctx.lineWidth = LEVEL_LABELED.has(db) ? 1 : 0.5;
+    ctx.lineWidth = labels.has(db) ? 1 : 0.5;
     ctx.beginPath();
     ctx.moveTo(x, top);
     ctx.lineTo(x, bottom + 3);
     ctx.stroke();
-    if (LEVEL_LABELED.has(db)) {
+    if (labels.has(db)) {
       ctx.fillStyle = colors.ink2;
       ctx.fillText(String(db), x, h - 3);
     }
@@ -357,8 +359,9 @@ export function drawLevelsMeter(
   const labelW = 52;
   const x0 = labelW + 6;
   const x1 = w - 8;
-  const top = 6;
-  const axisH = 16;
+  const compact = rows.length === 4 && h < 72;
+  const top = compact ? 3 : 6;
+  const axisH = compact ? 13 : 16;
   const bottom = h - axisH;
   if (x1 <= x0 || bottom <= top) return;
   const dbX = (db: number) => lerp(x1, x0, clamp(-db, 0, 60) / 60);
@@ -372,14 +375,15 @@ export function drawLevelsMeter(
   }
 
   // 行布局：声道分组之间留大间隔
-  const groupGap = 10;
-  const rowGap = 4;
+  const groupGap = compact ? 5 : 10;
+  const rowGap = compact ? 2 : 4;
   const gaps = rows.reduce(
     (sum, row, index) =>
       sum + (index === rows.length - 1 ? 0 : row.groupEnd ? groupGap : rowGap),
     0
   );
-  const rowH = Math.max(8, (bottom - top - gaps) / rows.length);
+  const rowH = (bottom - top - gaps) / rows.length;
+  if (rowH <= 0) return;
 
   const transform = ctx.getTransform();
   const scaleX = transform.a || 1;
@@ -435,6 +439,8 @@ const vuPos = (vu: number) => {
 const VU_ARC_SPAN = (100 * Math.PI) / 180;
 const VU_TICKS = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3];
 const VU_LABELED = new Set([-20, -10, -7, -5, -3, 0, 3]);
+const VU_LABELED_MEDIUM = new Set([-20, -10, -5, 0, 3]);
+const VU_LABELED_SMALL = new Set([-20, -10, 0, 3]);
 /** 0 VU 参考电平（EBU R68 语义：0 VU = -18 dBFS） */
 export const VU_REF_DBFS = -18;
 
@@ -449,6 +455,13 @@ export function drawVuMeter(
   ctx.clearRect(0, 0, w, h);
   const gap = 10;
   const dialW = (w - gap) / 2;
+  // 小表盘把数字置于弧线外，避开指针，并为两端的 -20 和 +3 留白。
+  const available = Math.min(dialW * 0.46, h * 0.82);
+  const compact = available < 60;
+  const labelRadius = compact ? Math.min(dialW / 2 - 2, h - 24) : available - 15;
+  const radius = compact ? labelRadius - 10 : available;
+  if (radius <= 7) return;
+  const labels = labelRadius < 52 ? VU_LABELED_SMALL : labelRadius < 108 ? VU_LABELED_MEDIUM : VU_LABELED;
   const dials = [
     { x: 0, ch: view.levels.l, tag: "L" },
     { x: dialW + gap, ch: view.levels.r, tag: "R" },
@@ -458,7 +471,6 @@ export function drawVuMeter(
     const { x, ch, tag } = dial;
     const vu = clamp(ch.vuDb - VU_REF_DBFS, -20, 3);
     const cx = x + dialW / 2;
-    const radius = Math.max(24, Math.min(dialW * 0.46, h * 0.82));
     // 高面板时表盘垂直居中，扁面板时贴底
     const pivotY = Math.min(h - 12, (h + radius) / 2 + 14);
     const angleAt = (value: number) =>
@@ -489,7 +501,7 @@ export function drawVuMeter(
     ctx.textAlign = "center";
     for (const tick of VU_TICKS) {
       const angle = angleAt(tick);
-      const major = VU_LABELED.has(tick);
+      const major = labels.has(tick);
       const inner = radius - (major ? 7 : 4);
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
@@ -503,8 +515,8 @@ export function drawVuMeter(
         ctx.fillStyle = tick >= 0 ? colors.stamp : colors.ink2;
         ctx.fillText(
           tick > 0 ? `+${tick}` : String(tick),
-          cx + cos * (radius - 15),
-          pivotY + sin * (radius - 15) + 3
+          cx + cos * labelRadius,
+          pivotY + sin * labelRadius + 3
         );
       }
     }
@@ -532,7 +544,7 @@ export function drawVuMeter(
     ctx.fillText(tag, x + 7, 14);
     ctx.textAlign = "center";
     ctx.fillStyle = colors.ink3;
-    ctx.fillText("VU", cx, pivotY - radius * 0.32);
+    if (!compact) ctx.fillText("VU", cx, pivotY - radius * 0.32);
     const over = vu > 0;
     ctx.beginPath();
     ctx.arc(x + dialW - 12, 11, 4, 0, Math.PI * 2);

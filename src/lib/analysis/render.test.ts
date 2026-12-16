@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { drawSoundField, prepCanvas, resolveArchiveColors } from "./render";
+import { drawLevelsMeter, drawSoundField, drawVuMeter, prepCanvas, resolveArchiveColors } from "./render";
 import { createAnalysisView } from "./view";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -11,6 +11,49 @@ function canvasWithContext() {
   vi.spyOn(canvas, "getContext").mockReturnValue({ setTransform } as unknown as CanvasRenderingContext2D);
   return { canvas, setTransform };
 }
+
+it("紧凑电平表的四条读数完整保留，底部给刻度留出空间", () => {
+  const strokeRect = vi.fn(), fillText = vi.fn();
+  const ctx = {
+    clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(), fillRect: vi.fn(), strokeRect, fillText,
+    beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), rect: vi.fn(), clip: vi.fn(),
+    getTransform: () => ({ a: 1, d: 1 }),
+  } as unknown as CanvasRenderingContext2D;
+  drawLevelsMeter(ctx, 156, 60, createAnalysisView(), resolveArchiveColors(), { showPeak: true, showRms: true });
+  // 背景底槽和前景动态条共用同一组行坐标。
+  expect(new Set(strokeRect.mock.calls.map(([, y]) => y)).size).toBe(4);
+  for (const [, y, , height] of strokeRect.mock.calls) {
+    expect(height).toBeGreaterThan(0);
+    expect(y + height).toBeLessThanOrEqual(60 - 13);
+  }
+  const ticks = fillText.mock.calls.filter(([, , y]) => y === 57).map(([text]) => text);
+  expect(ticks).toEqual(["0", "-12", "-24", "-40", "-60"]);
+});
+
+it.each([
+  { w: 156, h: 69, labels: ["-20", "-10", "0", "+3"], showVU: false },
+  { w: 320, h: 100, labels: ["-20", "-10", "-5", "0", "+3"], showVU: true },
+  { w: 640, h: 240, labels: ["-20", "-10", "-7", "-5", "-3", "0", "+3"], showVU: true },
+])("VU 表盘在 $w × $h 下保留关键刻度，数字不重叠", ({ w, h, labels, showVU }) => {
+  const fillText = vi.fn<(text: string, x: number, y: number) => void>();
+  const ctx = {
+    clearRect: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn(), fillText, arc: vi.fn(),
+    beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), fill: vi.fn(),
+  } as unknown as CanvasRenderingContext2D;
+  drawVuMeter(ctx, w, h, createAnalysisView(), resolveArchiveColors());
+  const ticks = fillText.mock.calls.filter(([text]) => Number.isFinite(Number(text)));
+  expect(ticks.map(([text]) => text)).toEqual([...labels, ...labels]);
+  // 9px 等宽字体每字符约 5.4px。
+  let right = 0;
+  for (const [text, x, y] of ticks) {
+    const half = text.length * 2.7;
+    expect(x - half).toBeGreaterThan(right);
+    expect(y).toBeGreaterThan(9);
+    right = x + half;
+  }
+  expect(right).toBeLessThan(w);
+  expect(fillText.mock.calls.some(([text]) => text === "VU")).toBe(showVU);
+});
 
 describe("声场散点与竖向相关度表", () => {
   function renderField(trail: Float32Array[], corr?: number) {

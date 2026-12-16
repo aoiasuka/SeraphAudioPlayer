@@ -20,13 +20,36 @@
 }
 .analysis-divider[aria-orientation=vertical] { cursor: col-resize; }
 .analysis-divider[aria-orientation=horizontal] { cursor: row-resize; }
-.analysis-divider:is(:focus-visible,:hover,:active)::before {
+.analysis-divider[data-aligned]::before {
+  content: "";
+  width: 100%;
+  border-top: 2px dashed #b5482a;
+}
+.analysis-divider[data-aligned][aria-orientation=vertical]::before {
+  width: 0;
+  height: 100%;
+  border-top: none;
+  border-left: 2px dashed #b5482a;
+}
+.analysis-divider:is(:focus-visible,:hover,:active,[data-linked])::before {
   content: "";
   background: #b5482a;
   height: 3px;
   width: 100%;
 }
-.analysis-divider[aria-orientation=vertical]:is(:focus-visible,:hover,:active)::before { height: 100%; width: 3px; }
+.analysis-divider[aria-orientation=vertical]:is(:focus-visible,:hover,:active,[data-linked])::before { height: 100%; width: 3px; }
+.analysis-divider:is(:active,:focus-visible) { z-index: 4; }
+.analysis-dimensions {
+  position: absolute;
+  display: none;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 3px 8px;
+  background: #2b2722;
+  color: #fbf9f3;
+  font: bold 12px "Courier Prime", monospace;
+}
+.analysis-divider:is(:active,:focus-visible) .analysis-dimensions { display: block; }
 .analysis-preview {
   position: absolute;
   z-index: 5;
@@ -51,8 +74,19 @@
 [data-panel][data-compact] > header > span:first-child { letter-spacing: 0; padding-inline: 3px; }
 [data-panel][data-compact] > header h2 { letter-spacing: 0; font-size: 0; }
 [data-panel][data-compact] > header h2::after { content: attr(data-short); font-size: 10px; }
-[data-panel=levels][data-compact] > div > div:first-child { font-size: 9px; }
-[data-panel=levels][data-compact] > div > div:first-child b { font-size: 10px; }
+[data-panel=levels][data-compact] > div { padding-block: 4px; }
+[data-compact] .analysis-level-readout { font-size: 9px; }
+[data-compact] .analysis-level-readout b { font-size: 10px; }
+[data-panel=levels] { container-type: inline-size; }
+@container (width < 256px) {
+  .analysis-level-readout {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    row-gap: 0;
+    line-height: 13px;
+  }
+  .analysis-level-readout > span:last-child { grid-area: 1 / 2 / 3 / 3; }
+}
 .analysis-command {
   border: 1px solid #d9d2c2;
   background: #fbf9f3;
