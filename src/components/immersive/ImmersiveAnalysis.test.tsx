@@ -18,11 +18,12 @@ vi.mock("@/lib/tauri", async (importOriginal) => ({
 }));
 
 /** 后端返回的是二进制帧（VIZ-01）：按同一布局编码后交给被 mock 的 invoke。 */
-function frame(requestId: string, sequence: number, correlation = 0.9): ArrayBuffer {
+function frame(requestId: string, sequence: number, correlation = 0.9, overrides: Partial<AnalysisFrame> = {}): ArrayBuffer {
   const value: AnalysisFrame & { requestId: string; sequence: number } = {
     requestId, sequence, spectrum: Array(96).fill(0.65), peakLeft: 0.5, peakRight: 0.4, rmsLeft: 0.25, rmsRight: 0.2,
     correlation, scatter: [0.1, 0.1, -0.1, -0.1], waveform: [], sampleRate: 48000,
     momentaryLufs: null, shortTermLufs: null, integratedLufs: null, loudnessRangeLu: null, truePeakDb: null, truePeakMaxDb: null,
+    ...overrides,
   };
   return encodeAnalysisFrame(value);
 }
@@ -47,6 +48,56 @@ beforeEach(() => {
 });
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe("普通分析页的信号生命周期", () => {
+  it("仅开启示波器时按实际采样率标注窗口，暂停后衰减完毕再停止绘制", async () => {
+    const settings = useAnalysisSettingsStore.getState();
+    for (const id of ["loudness", "levels", "field", "spectrum", "spectrogram"] as const) {
+      settings.setPanelVisible(id, false);
+    }
+    let sequence = 0;
+    bridge.invoke.mockImplementation(async (_, { request }) => frame(request.requestId, ++sequence, 0, {
+      peakLeft: 0, peakRight: 0, rmsLeft: 0, rmsRight: 0, spectrum: [], scatter: [],
+      sampleRate: 96000, waveform: Array(4096).fill(16000),
+    }));
+    render(<AnalysisPage />);
+    await advance(200);
+    expect(screen.getByText("10.7MS 锁相")).toBeInTheDocument();
+    act(() => settings.setScopeTrigger(false));
+    await advance(50);
+    expect(screen.getByText("21.3MS 走带")).toBeInTheDocument();
+    act(() => usePlayerStore.setState({ isPlaying: false }));
+    await advance(200);
+    expect(screen.getByText("21.3MS 走带")).toBeInTheDocument();
+    await advance(4500);
+    expect(screen.getByText("-- 走带")).toBeInTheDocument();
+    const count = vi.getTimerCount();
+    expect(count).toBe(0);
+  });
+
+  it("暂停后切换曲目，即使没有下一帧也清空读数", async () => {
+    let sequence = 0;
+    bridge.invoke.mockImplementation(async (_, { request }) => frame(request.requestId, ++sequence, 0, {
+      integratedLufs: -13, momentaryLufs: -12, shortTermLufs: -15,
+      peakLeft: 0, peakRight: 0, spectrum: [], scatter: [],
+    }));
+    const original = usePlayerStore.getState().currentTrack;
+    const track = (id: string) => () => ({ id }) as NonNullable<ReturnType<typeof original>>;
+    usePlayerStore.setState({ currentTrack: track("a") });
+    try {
+      render(<AnalysisPage />);
+      await advance(300);
+      act(() => usePlayerStore.setState({ isPlaying: false }));
+      await advance(500);
+      expect(screen.getByText("-13.0")).toBeInTheDocument();
+      act(() => usePlayerStore.setState({ currentTrack: track("b") }));
+      await advance(50);
+      for (const text of ["-13.0", "-12.0", "-15.0"]) expect(screen.queryByText(text)).toBeNull();
+    } finally {
+      act(() => usePlayerStore.setState({ currentTrack: original }));
+    }
+  });
+});
 
 describe("沉浸分析的真实数据与生命周期", () => {
   it("只请求频谱、电平和声场；冻结停止 IPC，保留仪表且不暂停播放器", async () => {

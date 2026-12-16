@@ -15,7 +15,7 @@ import {
 
 const BPM = 96;
 const SCATTER_PAIRS = 150;
-const WAVE_POINTS = 1024;
+const WAVE_POINTS = 2048;
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -145,7 +145,7 @@ export function createAnalysisSimulator(seed = 20260718): AnalysisSimulator {
       // 示波器波形：低音基波 + 泛音 + kick 冲击 + 噪底，L/R 相位/幅度略异
       const waveform: number[] = new Array(WAVE_POINTS * 2);
       const waveAmp = clamp(0.28 + 0.5 * kick + 0.2 * snare, 0.05, 0.95);
-      const waveWindowSec = (WAVE_POINTS * 2) / 48000;
+      const waveWindowSec = WAVE_POINTS / 48000;
       for (let k3 = 0; k3 < WAVE_POINTS; k3 += 1) {
         const tk = t - waveWindowSec + (k3 / WAVE_POINTS) * waveWindowSec;
         const phase = TAU * root * tk;
@@ -172,7 +172,7 @@ export function createAnalysisSimulator(seed = 20260718): AnalysisSimulator {
         rmsLeft: db2lin(instDb + pan),
         rmsRight: db2lin(instDb - pan),
         momentaryLufs: momentary,
-        shortTermLufs: shortTerm,
+        shortTermLufs: t >= 3 ? shortTerm : null,
         integratedLufs: integrated,
         loudnessRangeLu: lra,
         truePeakDb: tp,

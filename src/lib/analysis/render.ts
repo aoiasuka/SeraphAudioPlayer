@@ -23,6 +23,7 @@ import {
   HISTORY_WINDOW_SEC,
   SPECTRUM_DB_FLOOR,
   clamp,
+  scopeWindow,
   type AnalysisView,
 } from "./types";
 
@@ -1342,7 +1343,7 @@ export function drawOscilloscope(
   const yTop = 6;
   const yBot = h - 16;
   if (x1 <= x0 || yBot <= yTop) return;
-  const { l, r, points, windowSec } = view.wave;
+  const { l, r, points } = view.wave;
 
   const midOverlay = (yTop + yBot) / 2;
   const midL = options.split ? yTop + (yBot - yTop) * 0.26 : midOverlay;
@@ -1382,9 +1383,8 @@ export function drawOscilloscope(
 
   // 触发窗口：显示最新半窗，向前搜最近的 L 声道上升零交叉锁相
   let start = 0;
-  let win = points;
-  if (options.trigger && points > 16) {
-    win = points >> 1;
+  const { count: win, seconds: dispSec } = scopeWindow(view.wave, options.trigger);
+  if (win < points) {
     start = points - win;
     for (let i = start; i >= 1; i -= 1) {
       if (l[i - 1]! <= 0 && l[i]! > 0) {
@@ -1393,7 +1393,6 @@ export function drawOscilloscope(
       }
     }
   }
-  const dispSec = windowSec > 0 ? windowSec * (win / points) : 0;
 
   // 时间竖网格（约 4~8 格）
   if (dispSec > 0) {

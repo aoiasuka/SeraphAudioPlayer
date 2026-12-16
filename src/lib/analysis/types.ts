@@ -23,6 +23,13 @@ export const FREQ_MAX = 20000;
 /** 示波器波形 i16 量化满幅 */
 export const WAVE_I16_SCALE = 32767;
 
+/** 标题和时间轴共用同一个可见窗口，锁相时只绘制半窗。 */
+export function scopeWindow(wave: AnalysisView["wave"], trigger: boolean) {
+  const { points, windowSec } = wave;
+  const count = trigger && points > 16 ? points >> 1 : points;
+  return { count, seconds: points ? windowSec * (count / points) : 0 };
+}
+
 /**
  * 后端 get_analysis_frame 的一帧。
  *
@@ -44,7 +51,7 @@ export interface AnalysisFrame {
   truePeakMaxDb: number | null;
   correlation: number;
   scatter: ArrayLike<number>;
-  /** 交错 L,R 的 i16 量化波形（时间正序，约 43ms 窗、每 2 帧 1 点） */
+  /** 交错 L,R 的 i16 量化波形（时间正序，每帧 1 点，最多 2048 帧） */
   waveform: ArrayLike<number>;
   sampleRate: number;
 }

@@ -32,8 +32,6 @@ pub const MAX_SCATTER_PAIRS: usize = 1440;
 const ABSOLUTE_GATE_LUFS: f64 = -70.0;
 /// 示波器环形缓冲帧数（@48kHz ≈ 42.7ms 时间窗）。
 const WAVEFORM_FRAMES: usize = 2048;
-/// 快照输出的每通道波形点数（缓冲 1/2 抽取，i16 量化压 IPC 体积）。
-const WAVEFORM_OUT_POINTS: usize = 1024;
 
 /// 转置直接 II 型双二阶，f64 状态保证低频高 Q 滤波器数值稳定。
 #[derive(Debug, Clone, Copy)]
@@ -454,7 +452,7 @@ impl AnalysisEngine {
     }
 
     fn short_term(&self) -> Option<f64> {
-        if self.recent_hops.is_empty() {
+        if self.recent_hops.len() < HOPS_SHORT_TERM {
             return None;
         }
         let energy = self.recent_hops.iter().sum::<f64>() / self.recent_hops.len() as f64;
@@ -505,18 +503,17 @@ impl AnalysisEngine {
         Some(energy_to_lufs(p95) - energy_to_lufs(p10))
     }
 
-    /// 环形缓冲按时间正序抽取为 i16 波形（每 2 帧取 1 点）。
+    /// 按时间顺序输出全部采样帧，避免隔点抽取丢失高频信号。
     fn waveform_snapshot(&self) -> Vec<i16> {
         if self.wave_len == 0 {
             return Vec::new();
         }
-        let stride = (WAVEFORM_FRAMES / WAVEFORM_OUT_POINTS).max(1);
-        let points = self.wave_len / stride;
+        let points = self.wave_len;
         let oldest = (self.wave_head + WAVEFORM_FRAMES - self.wave_len) % WAVEFORM_FRAMES;
         let quantize = |sample: f32| (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
         let mut out = Vec::with_capacity(points * 2);
         for point in 0..points {
-            let frame = (oldest + point * stride) % WAVEFORM_FRAMES;
+            let frame = (oldest + point) % WAVEFORM_FRAMES;
             out.push(quantize(self.wave_ring[frame * 2]));
             out.push(quantize(self.wave_ring[frame * 2 + 1]));
         }
@@ -860,8 +857,32 @@ mod tests {
     }
 
     #[test]
+    fn short_term_requires_a_full_window_after_each_restart() {
+        let mut engine = AnalysisEngine::new(FS, 2);
+        let samples = stereo_sine(997.0, 0.1, 3.0);
+        for _ in 0..2 {
+            let (start, last) = samples.split_at(samples.len() - 2);
+            engine.push(start);
+            assert!(engine.snapshot().momentary_lufs.is_some());
+            assert!(engine.snapshot().short_term_lufs.is_none());
+            engine.push(last);
+            assert!(engine.snapshot().short_term_lufs.is_some());
+            engine.reset_continuity();
+        }
+    }
+
+    #[test]
+    fn waveform_preserves_quarter_rate_sine_at_zero_phase() {
+        let mut engine = AnalysisEngine::new(FS, 1);
+        engine.push(&[0.0, 0.8, 0.0, -0.8].repeat(WAVEFORM_FRAMES / 4));
+        let wave = engine.snapshot().waveform;
+        assert_eq!(wave.len(), WAVEFORM_FRAMES * 2);
+        assert_eq!(&wave[..8], &[0, 0, 26213, 26213, 0, 0, -26213, -26213]);
+    }
+
+    #[test]
     fn waveform_outputs_recent_window_in_time_order() {
-        // 缓冲填满后：抽取输出应为固定点数、时间正序（斜坡信号单调递增）。
+        // 缓冲填满后：输出应为固定点数、时间正序（斜坡信号单调递增）。
         let mut engine = AnalysisEngine::new(FS, 2);
         let frames = 4_096;
         let mut samples = Vec::with_capacity(frames * 2);
@@ -873,7 +894,7 @@ mod tests {
         engine.push(&samples);
 
         let waveform = engine.snapshot().waveform;
-        assert_eq!(waveform.len(), 1024 * 2, "满缓冲输出 1024 帧点 × L/R");
+        assert_eq!(waveform.len(), WAVEFORM_FRAMES * 2);
         let left: Vec<i16> = waveform.iter().step_by(2).copied().collect();
         assert!(
             left.windows(2).all(|pair| pair[0] <= pair[1]),

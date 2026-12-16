@@ -48,8 +48,6 @@ const RMS_RELEASE_TAU_SEC = 0.37;
 const VU_TAU_SEC = 0.065;
 const CORR_TAU_SEC = 0.15;
 const LOUD_GLIDE_TAU_SEC = 0.11;
-/** 后端波形抽取步长（每 2 帧 1 点），换算窗口时长用 */
-const WAVE_DECIMATION = 2;
 
 function emptyChannel(): ChannelLevelView {
   return {
@@ -140,12 +138,12 @@ function advanceBallistics(view: AnalysisView, dt: number) {
   view.stereo.corr += (view.targetCorr - view.stereo.corr) * kCorr;
 }
 
-/** 换曲目：与后端 reset_analysis_meters 配套，清掉会话累计量（积分/LRA/真峰最大） */
+/** 保留循环持有的对象引用与用户的响度目标，其他数据全部属于旧曲目。 */
 export function resetAnalysisSession(view: AnalysisView) {
-  view.loud.i = null;
-  view.loud.lra = null;
-  view.loud.tp = null;
-  view.loud.tpMax = null;
+  const fresh = createAnalysisView();
+  fresh.loud.target = view.loud.target;
+  fresh.historyVersion = view.historyVersion + 1;
+  Object.assign(view, fresh);
 }
 
 /** 摄入一帧后端数据（IPC 轮询节奏调用） */
@@ -192,8 +190,11 @@ export function applyAnalysisFrame(
   }
 
   // 响度：M/S 进平滑目标，其余直读
-  if (frame.momentaryLufs !== null) view.targetLoud.m = frame.momentaryLufs;
-  if (frame.shortTermLufs !== null) view.targetLoud.s = frame.shortTermLufs;
+  view.targetLoud.m = frame.momentaryLufs;
+  view.targetLoud.s = frame.shortTermLufs;
+  // 连续窗口重建期间不能继续显示中断前的读数。
+  if (frame.momentaryLufs === null) view.loud.m = null;
+  if (frame.shortTermLufs === null) view.loud.s = null;
   view.loud.i = frame.integratedLufs ?? view.loud.i;
   view.loud.lra = frame.loudnessRangeLu ?? view.loud.lra;
   view.loud.tp = frame.truePeakDb ?? view.loud.tp;
@@ -232,7 +233,7 @@ export function applyAnalysisFrame(
     }
     view.wave.points = points;
     view.wave.windowSec =
-      frame.sampleRate > 0 ? (points * WAVE_DECIMATION) / frame.sampleRate : 0;
+      frame.sampleRate > 0 ? points / frame.sampleRate : 0;
   }
 }
 
@@ -304,9 +305,15 @@ export function stepAnalysisView(view: AnalysisView, now: number) {
     }
     // 示波器迹线淡出归零
     const kWave = 1 - Math.min(1, dt * 2);
+    let wavePeak = 0;
     for (let i = 0; i < view.wave.points; i += 1) {
       view.wave.l[i]! *= kWave;
       view.wave.r[i]! *= kWave;
+      wavePeak = Math.max(wavePeak, Math.abs(view.wave.l[i]!), Math.abs(view.wave.r[i]!));
+    }
+    if (view.wave.points && wavePeak < 0.001) {
+      view.wave.points = 0;
+      view.wave.windowSec = 0;
     }
   }
 

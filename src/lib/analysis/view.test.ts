@@ -141,6 +141,32 @@ describe("analysis view ballistics (v0.4.6)", () => {
     expect(view.spectrumDb[5]!).toBeGreaterThanOrEqual(SPECTRUM_DB_FLOOR);
   });
 
+  it("切歌清空所有信号、削波和历史，保留响度目标", () => {
+    const view = createAnalysisView();
+    view.loud.target = -23;
+    applyAnalysisFrame(view, frame({
+      peakLeft: 1, rmsLeft: 0.7, momentaryLufs: -9, shortTermLufs: -9,
+      spectrum: [1], scatter: [1, -1], waveform: [32000, 0],
+    }), 1);
+    stepAnalysisView(view, 1.02);
+    const version = view.historyVersion;
+    expect(view.levels.clip).toBe(true);
+    resetAnalysisSession(view);
+    const fresh = createAnalysisView();
+    fresh.loud.target = -23;
+    fresh.historyVersion = version + 1;
+    expect(view).toEqual(fresh);
+  });
+
+  it("重新预热时清空短窗读数", () => {
+    const view = createAnalysisView();
+    applyAnalysisFrame(view, frame({ momentaryLufs: -10, shortTermLufs: -12 }), 1);
+    applyAnalysisFrame(view, frame(), 2);
+    stepAnalysisView(view, 2.1);
+    expect(view.loud.m).toBeNull();
+    expect(view.loud.s).toBeNull();
+  });
+
   it("keeps session values on null frames and clears them on session reset", () => {
     const view = createAnalysisView();
     applyAnalysisFrame(
@@ -245,8 +271,7 @@ describe("analysis view v0.4.8 additions", () => {
     expect(view.wave.points).toBe(4);
     expect(view.wave.l[0]!).toBeCloseTo(1, 3);
     expect(view.wave.r[0]!).toBeCloseTo(-0.5, 2);
-    // 每点代表 2 帧（后端抽取步长）→ 窗口 = 8 帧 / 48000
-    expect(view.wave.windowSec).toBeCloseTo(8 / 48000, 8);
+    expect(view.wave.windowSec).toBeCloseTo(4 / 48000, 8);
   });
 
   it("drives the VU needle with ~300ms ballistics toward the rms level", () => {

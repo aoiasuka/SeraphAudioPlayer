@@ -314,6 +314,7 @@ struct AnalysisHub {
     sidebar: Option<SimpleVisualizer>,
     spectrum: Option<SimpleVisualizer>,
     analysis: AnalysisEngine,
+    loudness_session: Option<String>,
 }
 
 impl AnalysisHub {
@@ -323,6 +324,7 @@ impl AnalysisHub {
             sidebar: None,
             spectrum: None,
             analysis: AnalysisEngine::new(meta.sample_rate, meta.channels),
+            loudness_session: None,
         }
     }
 
@@ -344,10 +346,14 @@ impl AnalysisHub {
         reset: bool,
         idle: bool,
     ) -> bool {
-        let session_changed =
-            previous.is_none_or(|old| old.request.session_id != subscription.request.session_id);
-        if session_changed || reset {
+        // 仅请求响度的页面拥有累计统计。沉浸分析和侧栏可借用工作线程，
+        // 切换订阅时清滑窗，但保留原页面的积分、LRA 和真峰最大值。
+        let measures_loudness = matches!(subscription.demand, Demand::Analysis(d) if d.loudness);
+        let session = &subscription.request.session_id;
+        let new_session = measures_loudness && self.loudness_session.as_ref() != Some(session);
+        if reset || new_session {
             self.analysis.reset_session();
+            self.loudness_session = measures_loudness.then(|| session.clone());
         }
         let restart = previous.is_none_or(|old| {
             old.request != subscription.request || !old.demand.same_features(subscription.demand)
@@ -617,6 +623,44 @@ mod tests {
         };
         assert!(hub.prepare_subscription(&other, Some(&lower), false, false));
         assert!(hub.analysis.snapshot().integrated_lufs.is_none());
+    }
+
+    #[test]
+    fn immersive_subscription_preserves_only_the_owning_pages_statistics() {
+        let mut hub = AnalysisHub::new(TapMeta {
+            channels: 2,
+            sample_rate: 48_000,
+        });
+        let subscription = |id: &str, loudness| Subscription {
+            request: FrameRequest {
+                session_id: id.into(),
+                request_id: id.into(),
+            },
+            demand: Demand::Analysis(AnalysisDemand {
+                loudness,
+                ..AnalysisDemand::default()
+            }),
+            renewed_at: Instant::now(),
+            revision: 1,
+        };
+        let page = subscription("page", true);
+        let immersive = subscription("immersive", false);
+        let next = subscription("new-track", true);
+        hub.prepare_subscription(&page, None, false, true);
+        hub.analysis.push(&[0.5, -0.5].repeat(48_000));
+        let before = hub.analysis.snapshot();
+        assert!(before.integrated_lufs.is_some());
+        assert!(hub.prepare_subscription(&immersive, Some(&page), false, false));
+        hub.compute(&[0.9; 2048], &immersive, 1).unwrap();
+        assert!(hub.prepare_subscription(&page, Some(&immersive), false, false));
+        let after = hub.analysis.snapshot();
+        assert_eq!(after.integrated_lufs, before.integrated_lufs);
+        assert_eq!(after.true_peak_max_db, before.true_peak_max_db);
+        assert!(after.momentary_lufs.is_none());
+        hub.prepare_subscription(&immersive, Some(&page), false, false);
+        hub.prepare_subscription(&next, Some(&immersive), false, false);
+        assert!(hub.analysis.snapshot().integrated_lufs.is_none());
+        assert!(hub.analysis.snapshot().true_peak_max_db.is_none());
     }
 
     #[test]

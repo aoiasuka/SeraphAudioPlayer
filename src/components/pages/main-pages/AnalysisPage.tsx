@@ -28,6 +28,7 @@ import {
   ANALYSIS_BIN_COUNT,
   HISTORY_ROWS,
   HISTORY_WINDOW_SEC,
+  scopeWindow,
   LEVEL_DB_FLOOR,
   SPECTRUM_DB_FLOOR,
 } from "@/lib/analysis/types";
@@ -338,6 +339,7 @@ export function AnalysisPage() {
   const scopeCanvas = useRef<HTMLCanvasElement | null>(null);
 
   const loudMeta = useRef<HTMLSpanElement | null>(null);
+  const scopeMeta = useRef<HTMLSpanElement | null>(null);
   const spectrumMeta = useRef<HTMLSpanElement | null>(null);
   const readouts = useRef<Record<string, HTMLElement | null>>({});
   const setReadout = (key: string) => (el: HTMLElement | null) => {
@@ -405,9 +407,12 @@ export function AnalysisPage() {
   }, [view, fieldQuality, isPlaying, sessionId, panels.spectrum, panels.spectrogram, panels.loudness, panels.levels, panels.field, panels.scope, visibleCount, immersiveOpen, analysisPerformance]);
 
   // 换曲目：后端通过 sessionId 原子切换会话，前端同步清空显示。
-  useEffect(() => {
-    if (!currentTrackId) return;
+  useLayoutEffect(() => {
     resetAnalysisSession(view);
+    trailRef.current = [];
+    lastScatterSourceRef.current = null;
+    lastTextAtRef.current = -Infinity;
+    wakeLoopRef.current?.();
   }, [view, currentTrackId]);
 
   // 设置浮层外点关闭
@@ -618,6 +623,12 @@ export function AnalysisPage() {
       });
 
       updateSpectrumCursorMeta(view);
+      if (scopeMeta.current) {
+        const { seconds } = scopeWindow(view.wave, opts.scopeTrigger);
+        const duration = seconds ? (seconds * 1000).toFixed(1) + "MS" : "--";
+        const text = duration + (opts.scopeTrigger ? " 锁相" : " 走带");
+        if (scopeMeta.current.textContent !== text) scopeMeta.current.textContent = text;
+      }
 
       // 非游标数字读数节流至 ~8Hz，减少高频 DOM textContent 刷新
       if (nowMs - lastTextAtRef.current >= 125) {
@@ -651,7 +662,8 @@ export function AnalysisPage() {
             dev === null ? "" : `Δ TARGET ${dev >= 0 ? "+" : ""}${dev.toFixed(1)} LU`;
         }
       }
-      const decaying = trail.length > 0 || view.peakHoldDb.some((value) => value > SPECTRUM_DB_FLOOR + 0.15)
+      const decaying = trail.length > 0 || view.wave.points > 0 || view.stereo.pts.length > 0
+        || view.peakHoldDb.some((value) => value > SPECTRUM_DB_FLOOR + 0.15)
         || view.levels.l.holdDb > LEVEL_DB_FLOOR + 0.15 || view.levels.r.holdDb > LEVEL_DB_FLOOR + 0.15;
       if (view.hasData && (!opts.standby || decaying)) requestFrame();
     };
@@ -1095,7 +1107,7 @@ export function AnalysisPage() {
                 title="OSCILLOSCOPE · 示波器"
                 actions={<ModeTab compact active={scopeSplit} label={scopeSplit ? "分离" : "叠加"}
                   onClick={() => settings.setScopeSplit(!scopeSplit)} />}
-                metaText={scopeTrigger ? "21MS 锁相" : "43MS 走带"}
+                metaRef={scopeMeta}
               >
                 <div ref={observeBox} className="relative min-h-0 flex-1">
                   <canvas
