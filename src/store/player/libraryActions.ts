@@ -1,3 +1,4 @@
+import { finishListen } from "../listening";
 import { invoke, isTauriRuntime, normalizeIpcError } from "@/lib/tauri";
 import { emptyLyricDocument } from "@/lib/lyrics/document";
 import type { DeleteTracksResult, Track } from "@/types/track";
@@ -185,7 +186,7 @@ export function mergeIncomingTrack(existing: Track, incoming: Track) {
     cacheMissing: incoming.cacheMissing ?? false,
   };
   // 修复或重新导入移动文件后，按新摘要重新获取歌词（包括新路径的同名歌词）。
-  if (existing.path === incoming.path && incomingLyrics.lines.length === 0 && existingLyrics.lines.length > 0) {
+  if (incoming.lyricsLoaded !== false && existing.path === incoming.path && incomingLyrics.lines.length === 0 && existingLyrics.lines.length > 0) {
     return { ...merged, lyrics: existingLyrics, lyricsLoaded: true };
   }
   return { ...merged, lyrics: incomingLyrics };
@@ -474,6 +475,7 @@ export function createLibraryActions(
       if (currentId && requested.has(currentId)) {
         await invoke("stop");
         if (get().currentTrack()?.id === currentId) {
+          if (!isTauriRuntime()) finishListen(currentId);
           set({ isPlaying: false, currentTime: 0 });
         }
       }

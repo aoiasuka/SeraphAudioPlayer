@@ -132,6 +132,7 @@ mod tests {
 
     fn track(id: &str) -> ImportedTrack {
         ImportedTrack {
+            added_at: None,
             content_fingerprint: None,
             audio_spec: None,
             replay_gain: None,

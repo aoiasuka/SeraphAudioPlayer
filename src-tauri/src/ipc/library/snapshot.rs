@@ -26,7 +26,7 @@ impl Serialize for PlaylistSnapshot {
             if self.include_lyrics {
                 sequence.serialize_element(track)?;
             } else {
-                sequence.serialize_element(&super::storage::TrackMetadata::from(track))?;
+                sequence.serialize_element(&super::storage::summary(track))?;
             }
         }
         sequence.end()
@@ -45,7 +45,7 @@ impl Serialize for PlaylistUpdates {
             self.ids
                 .iter()
                 .filter_map(|id| self.snapshot.get(id))
-                .map(super::storage::TrackMetadata::from),
+                .map(super::storage::summary),
         )
     }
 }

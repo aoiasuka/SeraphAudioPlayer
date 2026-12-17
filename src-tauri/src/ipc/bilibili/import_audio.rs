@@ -843,6 +843,7 @@ pub(crate) fn track_from_resolved_audio(
     let format = resolved.stream.format_label().to_string();
 
     Ok(ImportedTrack {
+        added_at: None,
         content_fingerprint: None,
         audio_spec: Some(crate::ipc::library::AudioSpec {
             bit_depth: probed

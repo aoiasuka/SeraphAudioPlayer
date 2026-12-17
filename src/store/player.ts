@@ -50,6 +50,7 @@ const validViews = new Set<LibraryView>([
   "local",
   "streaming",
   "recent",
+  "smart",
   "liked",
   "playlists",
   "artists",

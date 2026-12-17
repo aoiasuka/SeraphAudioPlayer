@@ -105,6 +105,9 @@ export interface OnlineLyricsCandidate {
 
 export interface Track {
   id: string;
+  addedAt?: number;
+  /** 不加载歌词正文也可筛选逐字同步。 */
+  hasWordLyrics?: boolean;
   replayGain?: {
     trackGain?: number;
     trackPeak?: number;
@@ -180,6 +183,7 @@ export type LibraryView =
   | "local"
   | "streaming"
   | "recent"
+  | "smart"
   | "liked"
   | "playlists"
   | "artists"

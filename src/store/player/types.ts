@@ -159,6 +159,7 @@ export interface PersistedPlayerState {
   currentTrackIndex: number;
   persistedCurrentTrackId: string | null;
   persistedCurrentTime: number;
+  /** 固定 12 首的随机避重窗口。听歌历史、统计和智能歌单都不读写这里。 */
   recentTrackIds: string[];
   volume: number;
   isMuted: boolean;

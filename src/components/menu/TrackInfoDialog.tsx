@@ -35,6 +35,7 @@ export function TrackInfoDialog() {
         ["声道", track.channels],
         ["文件大小", track.size],
         ["时长", formatSeconds(track.duration)],
+        ["入库时间", track.addedAt ? new Date(track.addedAt).toLocaleString() : "未知"],
         [
           "歌词",
           (track.lyrics?.lines.length ?? 0) > 0

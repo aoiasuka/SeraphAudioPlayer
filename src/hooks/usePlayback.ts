@@ -1,3 +1,4 @@
+import { checkpoint, finishListen, openHistory, pauseListen, setBuffering, startListen } from "@/store/listening";
 import { useBrowserPlaybackClock } from "./useBrowserPlaybackClock";
 import { useCallback, useEffect } from "react";
 import { invoke, isTauriRuntime, listen } from "@/lib/tauri";
@@ -30,6 +31,15 @@ export function resetExclusiveFallbackNoticeForTest() {
  * 浏览器 stub 模式（非 Tauri）下另有一个每秒推进进度的定时器，仅供脱离后端调试界面。
  */
 export function usePlayback() {
+  useEffect(() => {
+    openHistory();
+    const timer = window.setInterval(checkpoint, 1000);
+    window.addEventListener("pagehide", checkpoint);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", checkpoint);
+    };
+  }, []);
   const tick = usePlayerStore((s) => s.tick);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playlist = usePlayerStore((s) => s.playlist);
@@ -151,7 +161,15 @@ export function usePlayback() {
       return;
     }
 
+    if (event.type === "buffering_start" || event.type === "buffering_end") {
+      setBuffering(event.type === "buffering_start");
+      return;
+    }
+
     if (event.type === "playback_resumed") {
+      const state = usePlayerStore.getState();
+      const track = state.currentTrack();
+      if (track) startListen(track, state.manualSelection, true);
       usePlayerStore.setState({ isPlaying: true, systemResume: null });
       return;
     }
@@ -166,10 +184,16 @@ export function usePlayback() {
           : typeof event.trackId === "string"
             ? event.trackId
             : undefined;
+      const before = usePlayerStore.getState();
+      const index = trackId ? trackIndexById(before.playlist).get(trackId) ?? -1 : before.currentTrackIndex;
+      const track = before.playlist[index];
+      if (track) {
+        if (event.type === "playback_started") startListen(track, before.manualSelection);
+        else finishListen();
+      }
       usePlayerStore.setState((state) => {
-        const index = trackId ? trackIndexById(state.playlist).get(trackId) ?? -1 : -1;
         if (trackId && index < 0) return {}; // 已移除曲目的迟到起播事件
-        // 暂停时切歌只收到 TrackChanged。真正起播（含媒体键、无缝衔接）才写历史。
+        // 暂停时切歌只收到 TrackChanged。真正起播（含媒体键、无缝衔接）才更新随机避重。
         const playing = event.type === "playback_started" ? {
           isPlaying: true, systemResume: null, restorePending: false,
           ...(state.restorePending ? { persistedSession: null } : {}),
@@ -198,6 +222,8 @@ export function usePlayback() {
     }
 
     if (event.type === "playback_ended") {
+      const endedId = event.track_id ?? event.trackId;
+      if (typeof endedId === "string") finishListen(endedId);
       // 自然结束才归零。播放状态由后续的停止或自动切歌事件决定。
       if ((event.track_id ?? event.trackId) === usePlayerStore.getState().currentTrack()?.id) {
         seekGuard.until = 0;
@@ -207,6 +233,8 @@ export function usePlayback() {
     }
 
     if (event.type === "playback_paused" || event.type === "playback_stopped") {
+      if (event.type === "playback_paused") pauseListen();
+      else finishListen();
       if (preparingTrackId()) bumpPlayEpoch();
       usePlayerStore.setState(event.type === "playback_stopped"
         ? { isPlaying: false, outputFormat: null, outputStats: null, outputLatency: 0 }
@@ -228,6 +256,7 @@ export function usePlayback() {
 
     if (event.type === "device_lost") {
       // REL-04（F-18）：后端在 Error 之前单独发 DeviceLost，区分「设备拔了」与「文件坏了」
+      finishListen();
       deviceLostAt = Date.now();
       bumpPlayEpoch();
       const state = usePlayerStore.getState();

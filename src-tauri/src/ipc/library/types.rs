@@ -13,6 +13,9 @@ pub struct OutputDeviceInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ImportedTrack {
     pub id: String,
+    /// 首次入库的 Unix 毫秒时间。旧库重扫也保留 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<u64>,
     /// 内容 SHA-256；旧曲目补读后仍保留原 ID，改名再导入按指纹匹配。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_fingerprint: Option<String>,
@@ -325,6 +328,13 @@ impl LyricSource {
         }
         self
     }
+}
+
+pub(crate) fn library_timestamp() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
 }
 
 fn unix_now() -> Option<u64> {

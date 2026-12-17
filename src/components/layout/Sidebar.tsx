@@ -3,6 +3,7 @@ import {
   Disc3,
   Heart,
   History,
+  ListFilter,
   ListMusic,
   Music,
   Radio,
@@ -32,7 +33,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: "local", label: "本地音乐", icon: Music },
       { key: "streaming", label: "流媒体", icon: Radio },
-      { key: "recent", label: "最近播放", icon: History },
+      { key: "recent", label: "听歌历史", icon: History },
       { key: "liked", label: "我喜欢", icon: Heart },
     ],
   },
@@ -40,6 +41,7 @@ const NAV_GROUPS: NavGroup[] = [
     tab: "DRAWER B — 浏览",
     items: [
       { key: "playlists", label: "歌单", icon: ListMusic },
+      { key: "smart", label: "智能歌单", icon: ListFilter },
       { key: "artists", label: "艺术家", icon: User },
       { key: "albums", label: "专辑", icon: Disc3 },
     ],

@@ -72,7 +72,7 @@ function DeleteConfirmation({ request }: { request: DeleteTracksRequest }) {
             <p className="text-stamp">流媒体 {streamingCount} 首：删除曲库记录，并永久删除本机缓存音频文件。</p>
           )}
           {localCount > 0 && <p>本地音乐 {localCount} 首：移除曲库记录，保留原始音频文件。</p>}
-          <p>对应的收藏、最近播放和歌单引用会一并移除。</p>
+          <p>对应的收藏和歌单引用会一并移除，听歌历史仍保留。</p>
           {streamingCount > 0 && <p>文件删除失败的曲目会保留记录，便于重试。</p>}
         </div>
         {result && (

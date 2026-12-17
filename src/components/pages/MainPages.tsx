@@ -9,6 +9,7 @@ import { LocalPage } from "./main-pages/LocalPage";
 import { MiniPlayer } from "./main-pages/MiniPlayer";
 import { PlaylistsPage } from "./main-pages/PlaylistsPage";
 import { RecentPage, LikedPage } from "./main-pages/RecentLikedPages";
+const SmartPage = lazy(() => import("./main-pages/SmartPage"));
 const AnalysisPage = lazy(() => import("./main-pages/AnalysisPage").then((module) => ({ default: module.AnalysisPage })));
 const EqPage = lazy(() => import("./main-pages/EqPage").then((module) => ({ default: module.EqPage })));
 const StreamingPage = lazy(() => import("./main-pages/StreamingPage").then((module) => ({ default: module.StreamingPage })));
@@ -31,9 +32,14 @@ const copy: Record<Exclude<LibraryView, "analysis">, PageCopy> = {
     description: "粘贴 B 站视频链接或 BV 号，将音频缓存到本地后加入播放队列。",
   },
   recent: {
-    title: "最近播放",
-    kicker: "Recently Played",
-    description: "按最近载入顺序排列，方便回到刚听过的曲目。",
+    title: "听歌历史",
+    kicker: "Listening History",
+    description: "按起播日期查看本机记录，暂停和缓冲时间不计入收听时长。",
+  },
+  smart: {
+    title: "智能歌单",
+    kicker: "Smart Playlists",
+    description: "曲库与记录变化时自动更新，已开始播放的队列保持原样。",
   },
   liked: {
     title: "我喜欢",
@@ -118,6 +124,7 @@ function NowPlayingBadge() {
 
 function PageBody({ view }: { view: LibraryView }) {
   if (view === "streaming") return <StreamingPage />;
+  if (view === "smart") return <SmartPage />;
   if (view === "recent") return <RecentPage />;
   if (view === "liked") return <LikedPage />;
   if (view === "playlists") return <PlaylistsPage />;

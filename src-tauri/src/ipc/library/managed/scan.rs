@@ -362,10 +362,12 @@ impl Plan {
 }
 
 fn apply(tracks: &mut Vec<ImportedTrack>, updates: Vec<(Option<usize>, ImportedTrack)>) {
-    for (i, t) in updates {
+    let added_at = library_timestamp();
+    for (i, mut t) in updates {
         if let Some(index) = i {
             tracks[index] = t;
         } else {
+            t.added_at = added_at;
             tracks.push(t);
         }
     }
@@ -444,6 +446,8 @@ mod tests {
         };
         assert_eq!(scan(&mut plan, &mut tracks).rows[0].kind, Kind::Added);
         let id = tracks[0].id.clone();
+        let added_at = tracks[0].added_at;
+        assert!(added_at.is_some());
         tracks[0]
             .lyrics
             .lines
@@ -456,6 +460,7 @@ mod tests {
         fs::write(b.with_extension("lrc"), "[00:01.00]自动歌词").unwrap();
         assert_eq!(scan(&mut plan, &mut tracks).rows[0].kind, Kind::Moved);
         assert_eq!(tracks[0].id, id);
+        assert_eq!(tracks[0].added_at, added_at);
         assert!(tracks[0].lyrics.source.pinned);
         fs::copy(&b, &a).unwrap();
         assert_eq!(scan(&mut plan, &mut tracks).rows[0].kind, Kind::Added);

@@ -352,6 +352,7 @@ pub(crate) fn merge_imported_track(
     imported: &ImportedTrack,
 ) -> ImportedTrack {
     let mut merged = imported.clone();
+    merged.added_at = cached.added_at;
     // 本地曲目或同来源流媒体重导入保留 ID，使收藏、歌单和播放历史继续引用同一曲目。
     if (cached.id.starts_with("local-") && imported.id.starts_with("local-"))
         || (cached.id.starts_with("bilibili-") && imported.id.starts_with("bilibili-"))
@@ -477,6 +478,7 @@ pub(crate) fn ensure_track_for_lyrics(
     // 歌词保存时曲目不在缓存里才走到这里重建条目（罕见），封面同样在此提取
     let mut track = track_from_path(&path, covers_dir)?;
     track.id = track_id.to_string();
+    track.added_at = library_timestamp();
     tracks.push(track);
     Ok(tracks.len() - 1)
 }
@@ -755,6 +757,7 @@ pub(super) fn read_audio_track(
         .unwrap_or_default();
 
     Ok(ImportedTrack {
+        added_at: None,
         replay_gain: Some(audio_metadata.replay_gain),
         id: format!("local-{fingerprint}"),
         content_fingerprint: Some(fingerprint),

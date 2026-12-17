@@ -118,9 +118,26 @@ fn fingerprint_and_spec_only_writes_survive_cold_load_and_summary() {
 }
 
 #[test]
+fn added_time_survives_refresh_and_legacy_stays_unknown() {
+    let old = test_imported_track("local-old", "old.flac", "Old");
+    let new = test_imported_track("local-new", "new.flac", "New");
+    let incoming = [old.clone(), new];
+    let (tracks, returned) = import_batch(vec![old], &incoming);
+    assert_eq!(tracks[0].added_at, None);
+    assert!(tracks[1].added_at.is_some());
+    assert_eq!(returned, tracks);
+    let dir = TestLibraryDir::new();
+    dir.storage().save(&tracks, None).unwrap();
+    let loaded = dir.storage().load().unwrap();
+    assert_eq!(loaded, tracks);
+    assert_eq!(import_batch(loaded, &incoming).0, tracks);
+}
+
+#[test]
 fn playlist_updates_skip_deleted_ids_and_lyrics() {
     let mut track = test_imported_track("a", "a.flac", "A");
     track.lyrics.lines.push(LyricLine::new(10, "pinned"));
+    track.lyrics.sync = LyricSync::Word;
     let snapshot = std::sync::Arc::new(super::snapshot::LibrarySnapshot::new(vec![
         track,
         test_imported_track("b", "b.flac", "B"),
@@ -132,6 +149,7 @@ fn playlist_updates_skip_deleted_ids_and_lyrics() {
     .unwrap();
     assert_eq!(json.as_array().unwrap().len(), 1);
     assert_eq!(json[0]["id"], "a");
+    assert_eq!(json[0]["hasWordLyrics"], true);
     assert_eq!(json[0]["lyrics"]["lines"], serde_json::json!([]));
 }
 
@@ -1503,6 +1521,7 @@ fn errors_when_applying_lyrics_to_missing_track() {
 
 fn test_imported_track(id: &str, path: &str, title: &str) -> ImportedTrack {
     ImportedTrack {
+        added_at: None,
         content_fingerprint: None,
         audio_spec: None,
         replay_gain: None,

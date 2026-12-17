@@ -1,3 +1,4 @@
+import { startListen } from "../listening";
 import type { Track } from "@/types/track";
 import type { PlayerStoreSet, PlayerStoreGet } from "./types";
 import { isTauriRuntime } from "@/lib/tauri";
@@ -89,7 +90,10 @@ export function tickBrowserPlayback(set: PlayerStoreSet, get: PlayerStoreGet) {
     if (!track) return;
     const next = currentTime + 1;
     if (next >= track.duration) {
-      if (loopMode) set({ currentTime: 0 });
+      if (loopMode) {
+        startListen(track, get().manualSelection);
+        set({ currentTime: 0 });
+      }
       else get().nextTrack();
       return;
     }

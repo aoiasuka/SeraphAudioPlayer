@@ -188,9 +188,17 @@ export function createLyricsActions(
       if (!result || (result.lyrics?.lines.length ?? 0) === 0) return false;
       // 后端返回的文档已带并入的查找键
       if (get().currentTrack() !== track) return false;
-      set((state) => ({
-        lyricsCache: cacheTrackLyrics(state.lyricsCache, state.playlist[state.currentTrackIndex]!, result.lyrics),
-      }));
+      set((state) => {
+        const summary = state.playlist[state.currentTrackIndex]!;
+        const word = result.lyrics.sync === "word";
+        // 逐字状态变更才更新曲库摘要，正文仍只留在有容量上限的缓存里。
+        const previous = summary.lyricsLoaded === false ? !!summary.hasWordLyrics : summary.lyrics?.sync === "word";
+        const next = previous === word ? summary : { ...summary, hasWordLyrics: word, lyricsLoaded: false };
+        return {
+          playlist: next === summary ? state.playlist : patchTracks(state.playlist, [next]),
+          lyricsCache: cacheTrackLyrics(state.lyricsCache, next, result.lyrics),
+        };
+      });
       return true;
     } catch (err) {
 

@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { lyricDocument } from "@/lib/lyrics/document";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePlayerStore } from "@/store/player";
+import { clearHistory, setRecordingPaused, useListening } from "@/store/listening";
 import { seekGuard } from "@/store/player/playbackActions";
 import type { Track } from "@/types/track";
 import { usePlayerEvents } from "./usePlayerEvents";
@@ -253,6 +254,46 @@ describe("切歌时的歌词时间轴", () => {
     expect(state.currentTime).toBe(0);
     expect(state.isPlaying).toBe(true);
     expect(state.recentTrackIds).toEqual(["b", "a"]);
+  });
+
+  it("历史只累计真实播放区间，跳转、暂停、缓冲、迟到事件和选曲不增加时长", () => {
+    vi.useFakeTimers();
+    try {
+      clearHistory();
+      renderHook(usePlayback);
+      const history = useListening.getState;
+      emit({ type: "track_changed", track_id: "b" });
+      expect(history().active).toBeNull();
+      const start = Date.now();
+      emit({ type: "playback_started", track_id: "b" });
+      vi.advanceTimersByTime(1250);
+      emit({ type: "progress", seconds: 160, track_id: "b" });
+      emit({ type: "playback_paused" });
+      vi.advanceTimersByTime(6000);
+      emit({ type: "playback_resumed" });
+      vi.advanceTimersByTime(750);
+      emit({ type: "buffering_start" });
+      vi.advanceTimersByTime(3000);
+      emit({ type: "buffering_end" });
+      emit({ type: "playback_ended", track_id: "a" });
+      vi.advanceTimersByTime(500);
+      emit({ type: "playback_ended", track_id: "b" });
+      expect(history().finished).toMatchObject([{ startedAt: start, listenedMs: 2500, trackId: "b" }]);
+      expect(history().latest.get("b")).toBe(start);
+      setRecordingPaused(true, null, 0);
+      emit({ type: "playback_started", track_id: "a" });
+      expect(history().active).toBeNull();
+      const avoidance = usePlayerStore.getState().recentTrackIds;
+      expect(avoidance).toEqual(["a", "b"]);
+      clearHistory();
+      expect(history().finished).toEqual([]);
+      expect(history().latest.size).toBe(0);
+      expect(usePlayerStore.getState().recentTrackIds).toBe(avoidance);
+      expect(history().paused).toBe(true);
+    } finally {
+      setRecordingPaused(false, null, 0);
+      vi.useRealTimers();
+    }
   });
 
   it("同一次切歌的起播事件不覆盖已经收到的新进度", () => {

@@ -104,6 +104,7 @@ pub(super) fn merge_import_batch(
                 merge_imported_track(&track, existing)
             };
             merged.id.clone_from(&existing.id);
+            merged.added_at = existing.added_at;
             tracks[index] = merged;
         } else {
             positions.insert(key, tracks.len());
@@ -125,6 +126,7 @@ pub(super) fn merge_import_batch(
         .collect();
     pending.sort_by_key(|(_, _, key)| !positions.contains_key(key));
     let mut results = vec![0; incoming.len()];
+    let added_at = library_timestamp();
     for (order, track, key) in pending {
         let hash = keys.fingerprint(track);
         let index = if let Some(index) = positions
@@ -142,7 +144,9 @@ pub(super) fn merge_import_batch(
             tracks[index] = merge_imported_track(old, track);
             index
         } else {
-            tracks.push(track.clone());
+            let mut new_track = track.clone();
+            new_track.added_at = added_at;
+            tracks.push(new_track);
             tracks.len() - 1
         };
         positions.insert(key, index);

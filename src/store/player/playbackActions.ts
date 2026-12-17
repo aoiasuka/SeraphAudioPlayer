@@ -1,3 +1,4 @@
+import { pauseListen, startListen } from "../listening";
 import { resolveNextIndex, resetNextIndexCache, tickBrowserPlayback } from "./browserPlayback";
 export { resetNextIndexCache } from "./browserPlayback";
 import { sendCommand, sendCommandAsync } from "./commands";
@@ -124,7 +125,10 @@ export function createPlaybackActions(
         throw err;
       }
       if (!current()) return;
-      if (!isTauriRuntime()) set({ isPlaying: true, recentTrackIds: withRecentTrack(get().recentTrackIds, ready.id) });
+      if (!isTauriRuntime()) {
+        startListen(ready, get().manualSelection, true);
+        set({ isPlaying: true, recentTrackIds: withRecentTrack(get().recentTrackIds, ready.id) });
+      }
       if (announce) get().showNotification(`正在播放: ${ready.title}`);
     });
   }
@@ -194,6 +198,7 @@ export function createPlaybackActions(
 
     if (isPlaying) {
       bumpPlayEpoch();
+      if (!isTauriRuntime()) pauseListen();
       sendCommand("pause");
       set({ isPlaying: false });
       return;

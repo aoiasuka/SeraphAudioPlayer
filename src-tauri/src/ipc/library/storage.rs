@@ -45,6 +45,10 @@ fn unique_suffix() -> String {
 pub(crate) struct TrackMetadata<'a> {
     id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    added_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_word_lyrics: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     content_fingerprint: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_spec: Option<&'a AudioSpec>,
@@ -82,6 +86,8 @@ impl<'a> From<&'a ImportedTrack> for TrackMetadata<'a> {
     fn from(track: &'a ImportedTrack) -> Self {
         Self {
             id: &track.id,
+            added_at: track.added_at,
+            has_word_lyrics: None,
             content_fingerprint: track.content_fingerprint.as_deref(),
             audio_spec: track.audio_spec.as_ref(),
             replay_gain: track.replay_gain,
@@ -110,6 +116,15 @@ impl<'a> From<&'a ImportedTrack> for TrackMetadata<'a> {
             lyrics: &EMPTY_LYRICS,
         }
     }
+}
+
+/// 仅 IPC 摘要携带派生标记，改歌词无需重写整个元数据文件。
+pub(super) fn summary(track: &ImportedTrack) -> TrackMetadata<'_> {
+    let mut row = TrackMetadata::from(track);
+    if track.lyrics.sync == super::types::LyricSync::Word {
+        row.has_word_lyrics = Some(true);
+    }
+    row
 }
 
 /// 清单版本：1 = 歌词文件是 `{id: [旧格式行数组]}`（v0.5.12–v0.6.1）；

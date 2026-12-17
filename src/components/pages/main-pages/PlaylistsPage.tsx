@@ -1,3 +1,4 @@
+import { useListening } from "@/store/listening";
 import { useTrackActivation } from "./useTrackActivation";
 import {
   ArrowDown,
@@ -33,7 +34,7 @@ export function PlaylistsPage() {
   const setActiveView = usePlayerStore((s) => s.setActiveView);
   const playlist = usePlayerStore((s) => s.playlist);
   const liked = usePlayerStore((s) => s.liked);
-  const recentTrackIds = usePlayerStore((s) => s.recentTrackIds);
+  const historyCount = useListening((s) => s.latest.size);
   const userPlaylists = usePlayerStore((s) => s.userPlaylists);
   const createUserPlaylist = usePlayerStore((s) => s.createUserPlaylist);
   const deleteUserPlaylist = usePlayerStore((s) => s.deleteUserPlaylist);
@@ -77,12 +78,12 @@ export function PlaylistsPage() {
       icon: Heart,
     },
     {
-      title: "最近播放",
-      count: recentTrackIds.length,
+      title: "听歌历史",
+      count: historyCount,
       view: "recent" as LibraryView,
       icon: ListMusic,
     },
-  ], [likedCount, localCount, recentTrackIds.length]);
+  ], [likedCount, localCount, historyCount]);
   const openCreateDialog = () => {
     const names = new Set(userPlaylists.map((item) => item.name));
     let index = userPlaylists.length + 1;
